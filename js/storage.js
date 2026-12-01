@@ -174,6 +174,8 @@ export const storage = {
       meta: { ...(prev.meta || {}), ...(data.meta || {}), updatedAt: Date.now() },
     };
     this.saveLocal(merged);
+    // 未配置 GitHub：纯本地模式，不做无意义的远端请求
+    if (!this.isConfigured()) return { ok: true, sha: null, local: true };
     try {
       const { sha } = await this.pushRemote(merged, shaHint);
       return { ok: true, sha };

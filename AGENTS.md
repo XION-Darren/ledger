@@ -2,7 +2,7 @@
 
 ## 项目是什么
 
-- 一句话：记录每天开销/收入、管理 5 类账户、规划愿望存款的记账 App
+- 一句话：**月度收入 → 分配到 5 个资金账户 → 从对应账户支出 → 月底图表复盘与核对** 的个人记账 App
 - 目标用户：本人（非技术人员，追求简单好用）
 - 形态：纯静态 PWA（多文件：index.html + js/ + css/ + manifest + sw + icons）
 - 是否多设备：是（手机 + 电脑，同一网址）
@@ -15,6 +15,7 @@
 - 数据仓库：`XION-Darren/ledger-data`（私有，我的账本）+ `XION-Darren/Hledger-data`（私有，家人账本）
 - 数据文件：数据仓库内 `data/ledger.json`
 - 数据存储：各设备浏览器 `localStorage`（主存储，离线可记）+ 云端私有仓库（跨设备同步）
+- 数据版本：**schema v2**（v1 数据在启动时由 `models.migrateLedger()` 自动迁移）
 - 历史版本：本机 `versions\` 目录 + 代码仓库 `versions/`，按 `vX.Y` 命名
 
 ## 用户需求与行为准则
@@ -25,46 +26,82 @@
 - 版本保存错误不可再犯（零容忍）
 - 回复要简洁直接
 
-## 核心功能与数据模型
+## 核心业务逻辑（v2 起，最重要）
 
-### 账户（6 支出 + 5 收入）
+一个闭环，四个环节：
 
-| key | 名称 | 必要性 | 图标 | 色值 |
-|---|---|---|---|---|
-| life | 生活 | 必要 | 🍜 | #34C759 |
-| study | 学习 | 必要 | 📚 | #007AFF |
-| fun | 娱乐 | 非必要 | 🎮 | #FF9500 |
-| urgent | 应急 | 必要 | 🩺 | #FF3B30 |
-| wish | 愿望 | 非必要 | ⭐ | #AF52DE |
-| other | 其他支出 | 兜底 | 📦 | #8E8E93 |
+```
+收入到账 → 分配到各账户 → 从对应账户支出 → 月底统计 + 核对
+```
 
-收入：工资💼 / 奖金🎁 / 兼职副业🛠️ / 理财收益📈 / 其他收入💰
+两条硬约束：
 
-### 交易类型
+- **收入总额 = 各账户分配总额**（没分配完的钱是「待分配」，首页会持续提醒）
+- **期初余额 + 本月分配 − 本月支出 = 期末余额**（每个账户独立结转，上月期末自动成为下月期初）
 
-- `expense` 支出 / `income` 收入 / `deposit` 存入愿望（type=deposit 时 account=wish 且必须带 goalId）
+## 账户体系（资金容器，不是消费分类）
 
-### 数据字段
+| key | 名称 | 卡/渠道 | 月预算 | 图标 | 色值 |
+|---|---|---|---|---|---|
+| life | 生活账户 | 浙商银行 | 1500 | 🍜 | #34C759 |
+| travel | 差旅账户 | 南京银行 | 3000 | 🚄 | #007AFF |
+| fixed | 固支账户 | 邮储银行 | 1500 | 🏠 | #FF9500 |
+| wish | 愿望账户 | 微信零钱通·大号 | 500 | 🎁 | #AF52DE |
+| invest | 理财账户 | 微信零钱通·小号 | 0（剩余池） | 📈 | #0A84FF |
 
-- `data.transactions[]`：`{ id, type, account, amount, note, date(YYYY-MM-DD), payMethod, goalId, createdAt, updatedAt }`
-- `data.goals[]`：`{ id, name, target, deadline, createdAt }`
-- `data.settings`：`{ monthlyEssential }`（月必要开销，用于愿望计划推算）
-- 愿望进度：该愿望 deposit 合计 − 该愿望 wish 支出；达成（saved≥target）标记 achieved
-- 愿望基金总余额 = 全部 deposit − 全部 wish 支出（跨愿望累计，删除愿望不影响资金）
+- 支出类别与账户**一一对应**：生活开支→生活、出差开支→差旅、月固开支→固支、愿望开支→愿望、理财相关→理财
+- 账户可在「设置 → 账户管理」改名、改卡、改预算、改期初余额；不可增删（避免数据孤儿）
 
-### 功能模块
+收入分类（可增删改名）：工资收入 💼 / 兼职收入 🛠️ / 其他收入 💰
 
-1. 首页：本月结余 + 本月可支配（当月收入 − 必要开销）+ 最近记录（deposit 记录带愿望进度条）+ 记一笔
-2. 记账：支出/收入/愿望切换，数字键盘（退格/小数/两位小数），分类宫格，高频备注词，日期，支付方式
-3. 报表：按月收支、支出构成环形图、近 6 月趋势柱状图、折叠消费小结（本地规则）
-4. 愿望：愿望列表 + 进度条 + 存钱计划（按本月可支配推算）+ 愿望基金总余额 + 弹窗存入
-5. 设置：GitHub 同步（双数据仓库一键切换：我的账本/家人账本）、数据备份导出/导入
+## 数据模型（schema v2）
+
+```js
+data = {
+  version: 2,
+  accounts: [{ id, name, bank, icon, color, budget, openingBalance, desc, tags }],
+  incomeSources: [{ id, name, icon, color }],
+  payMethods: ['微信', '支付宝', ...],
+  transactions: [
+    // 收入：必须带 allocations（可为空 = 待分配）
+    { id, type:'income', date:'YYYY-MM-DD', amount, source, note, allocations:[{accountId, amount}] },
+    // 支出：必须带 accountId（从哪个账户扣）
+    { id, type:'expense', date, amount, accountId, note, payMethod },
+    // 注资：只进账户不进收入（旧版愿望存入迁移、利息/现金补录）
+    { id, type:'funding', date, amount, note, allocations:[{accountId, amount}] },
+  ],
+  balances: { '2026-12': { life: 1234.5 } },  // 月底实填实际余额，做账实核对
+  goals: [],                                   // 旧版愿望目标，保留不展示（防数据丢失）
+  settings: {},
+  meta: { createdAt, updatedAt, nextId }
+}
+```
+
+分配规则（`models.planAllocation`）：
+
+- 工资收入 → 按各账户预算填满（1500/3000/1500/500），剩余全给理财账户
+- 兼职/其他收入 → 整笔进理财账户
+- 用户可以逐账户手改，改过之后不再自动覆盖
+
+## 功能模块
+
+1. **首页**：本月结余 / 收入 / 支出 / 结余率 + 收入分配进度条 + 待分配提醒（可点开直接分配）+ 各账户余额 + 本月记录
+2. **账户**（`#/accounts`）：总资产、5 个账户卡（余额 / 预算进度 / 本月进出）；点进 `#/account/:id` 看明细（本月/全部）、从本账户支出、补记流入
+3. **记一笔**（`#/entry`）：支出/收入切换；支出选账户 + 金额键盘 + 常用备注词 + 支付方式 + 日期；收入选来源 + 金额 + 分配编辑器（按预算填充 / 剩余→理财）
+4. **统计**（`#/reports`）：月份切换、月度总览、收入构成环形、支出构成环形、各账户汇总（期初/进/出/期末）、近 6 月趋势、消费小结、CSV 导出
+5. **月底核对**（统计页下半部分）：
+   - ① 收入总额 = 各账户分配总额（有未分配会亮灯）
+   - ② 期初 + 本月分配 − 本月支出 = 期末（逐账户校验）
+   - ③ 支出分类汇总 = 各账户扣减
+   - ④ 总收入 − 总支出 = 本月结余
+   - ⑤ 账实核对：填银行/零钱通实际余额，自动算差额
+6. **设置**：账户管理、收入分类、支付方式、GitHub 同步（双数据仓库）、JSON 备份导入导出
 
 ## 双数据仓库（给两个人用）
 
 - `ledger-data`（我的账本）：仅本人可见
 - `Hledger-data`（家人账本）：可邀请家人为仓库协作者，家人用自己的 token 访问
-- 设置页「快速切换数据仓库」两个预设 chip，点击即切换并拉取对应数据
+- 设置页填数据所有者/数据仓库名即可切换
 - 各设备 token 存各自浏览器 localStorage，互相隔离
 
 ## 版本维护与发布流程
@@ -73,13 +110,13 @@
 
 ### 一键发布（推荐用脚本）
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\22951\Desktop\戚庆彬\TransLedger\publish.ps1" -Version v1.1 -Message "说明"
+powershell -ExecutionPolicy Bypass -File "publish.ps1" -Version v2.0 -Message "说明"
 ```
 脚本自动：上传全部代码到 GitHub → 本地+仓库归档版本 versions/vX.Y/。
 
 ### 版本号规则
 - 核心功能/重构：升大版本，如 v1.x → v2.x
-- 修复/小改动：升小版本，如 v1.0 → v1.1
+- 修复/小改动：升小版本，如 v2.0 → v2.1
 - 版本目录：`versions/vX.Y/`，内含代码快照 + `版本说明.txt`（格式 `# vX.Y` + 功能/修复列表）
 
 ## 多设备 / 换电脑开发
@@ -97,12 +134,15 @@ powershell -ExecutionPolicy Bypass -File "C:\Users\22951\Desktop\戚庆彬\Trans
 ## 技术要点
 
 - 纯静态多文件 PWA：index.html + js/(ES Modules) + css + manifest + sw.js，零构建、零依赖
-- `js/models.js` 纯逻辑（可单测），`js/storage.js` GitHub 同步层，`js/views/` 视图层
+- `js/models.js` 纯逻辑（可单测）：账户/分配/月度核算/核对/迁移/CSV
+- `js/storage.js` GitHub 同步层；`js/views/` 视图层；`js/views/txlist.js` 交易行共用渲染；`js/views/allocate.js` 分配弹窗
+- 路由：`#/home` `#/accounts` `#/account/:id` `#/entry` `#/reports` `#/settings`
 - 数据文件读写走 GitHub contents API（UTF-8 解码），409/422 冲突自动重试
-- 本地预览：`node tools/serve.mjs . 8080`；测试：`node tests/run-tests.js`
+- 本地预览：`node tools/serve.mjs . 8080`；测试：`node tests/run-tests.js`（41 条）
 - 图标：`assets/icon.svg` 源文件，`tools/make-icons.ps1` 生成 PNG
 
 ## 当前版本状态
 
-- 最新已归档：v1.0
-- 若本地代码比线上新，说明有未发布的改动（跑 publish.ps1 发布）
+- 最新已归档：v1.0（旧结构）
+- 当前代码：schema v2 大改（账户=资金容器 + 收入分配 + 月底核对），**尚未发布**
+- 发布时归档为 `v2.0`

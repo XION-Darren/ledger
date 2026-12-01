@@ -1,4 +1,4 @@
-# 一键发布脚本：上传全部代码到 GitHub Pages + 可选版本归档
+﻿# 一键发布脚本：上传全部代码到 GitHub Pages + 可选版本归档
 # 用法：powershell -ExecutionPolicy Bypass -File publish.ps1 -Version v1.1 -Message "本次更新说明"
 #   -Version 可选：填了则同时归档版本（本地 versions\ + 仓库 versions/）
 # 注意：publish-config.json 内含 Token，绝不上传 GitHub

@@ -1,53 +1,69 @@
 /**
- * models.js — 数据模型与纯逻辑（无 DOM 依赖，可在 Node 中单测）
+ * models.js — 数据模型与纯逻辑（schema v2）
  *
- * 导出：ACCOUNTS / INCOME_ACCOUNTS / PAY_METHODS / 校验 / 汇总 / 愿望计划算法 / CSV
+ * 核心闭环：收入 → 分配到账户 → 从对应账户支出 → 月底统计与核对
+ * 无 DOM 依赖，可在 Node 中单测。
+ *
+ * 三种交易：
+ *   income  收入：source(收入分类) + allocations[{accountId, amount}]
+ *   expense 支出：accountId(从哪个账户扣) + payMethod
+ *   funding 注资：只做分配不进收入（用于旧版「存入愿望」迁移、账户余额调整）
  */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-/** 支出账户（五大类 + 兜底） */
-export const ACCOUNTS = {
-  life:   { name: '生活账户', essential: true,  icon: '🍜', color: '#34C759', desc: '吃饭、交通、水果等必要开销', tags: ['吃饭', '交通', '水果'] },
-  study:  { name: '学习账户', essential: true,  icon: '📚', color: '#007AFF', desc: '学习、技能提升等变动开销', tags: ['买书', '课程', '文具'] },
-  fun:    { name: '娱乐账户', essential: false, icon: '🎮', color: '#FF9500', desc: '娱乐、零食等非必要开销', tags: ['零食', '游戏', '看电影'] },
-  urgent: { name: '应急账户', essential: true,  icon: '🩺', color: '#FF3B30', desc: '医疗、意外等开销', tags: ['看病', '买药', '意外支出'] },
-  wish:   { name: '愿望账户', essential: false, icon: '⭐', color: '#AF52DE', desc: '想买但非刚需的愿望基金', tags: ['存钱', '买愿望物品'] },
-  other:  { name: '其他支出', essential: false, icon: '📦', color: '#8E8E93', desc: '无法归类的支出', tags: ['其他', '杂项'] },
-};
+/** 默认账户：资金容器（不是消费分类），每个账户对应一张真实的卡/零钱通
+ *  priority：收入不够填满所有预算时，按这个顺序优先分配（数字小的先拿钱）
+ */
+export const DEFAULT_ACCOUNTS = [
+  {
+    id: 'life', name: '生活账户', bank: '浙商银行', icon: '🍜', color: '#34C759',
+    budget: 1500, openingBalance: 0, priority: 2, desc: '周末吃饭 + 日常基本购物',
+    tags: ['买菜', '吃饭', '超市', '日用品', '水果'],
+  },
+  {
+    id: 'travel', name: '差旅账户', bank: '南京银行', icon: '🚄', color: '#007AFF',
+    budget: 3000, openingBalance: 0, priority: 3, desc: '每月出差的吃喝住行',
+    tags: ['高铁', '住宿', '出差餐', '打车', '机酒'],
+  },
+  {
+    id: 'fixed', name: '固支账户', bank: '邮储银行', icon: '🏠', color: '#FF9500',
+    budget: 1500, openingBalance: 0, priority: 1, desc: '房贷 + 租电 + 水电燃气 + 话费',
+    tags: ['房贷', '电费', '水费', '燃气', '话费', '物业'],
+  },
+  {
+    id: 'wish', name: '愿望账户', bank: '微信零钱通 · 大号', icon: '🎁', color: '#AF52DE',
+    budget: 500, openingBalance: 0, priority: 4, desc: '衣服、礼品、人情份子',
+    tags: ['衣服', '礼品', '份子钱', '聚餐', '孝敬'],
+  },
+  {
+    id: 'invest', name: '理财账户', bank: '微信零钱通 · 小号', icon: '📈', color: '#0A84FF',
+    budget: 0, openingBalance: 0, priority: 9, desc: '剩余资金池：理财 / 还债 / 应急',
+    tags: ['理财', '还款', '应急', '存入'],
+  },
+];
 
-/** 收入账户 */
-export const INCOME_ACCOUNTS = {
-  salary:  { name: '工资',     icon: '💼', color: '#30D158', tags: ['工资', '月薪', '发薪'] },
-  bonus:   { name: '奖金',     icon: '🎁', color: '#64D2FF', tags: ['奖金', '年终奖', '绩效'] },
-  side:    { name: '兼职/副业', icon: '🛠️', color: '#BF5AF2', tags: ['兼职', '副业', '外快'] },
-  invest:  { name: '理财收益', icon: '📈', color: '#0A84FF', tags: ['理财收益', '利息', '分红'] },
-  otherIn: { name: '其他收入', icon: '💰', color: '#A2845E', tags: ['红包', '其他收入'] },
-};
+/** 默认收入分类 */
+export const DEFAULT_INCOME_SOURCES = [
+  { id: 'salary', name: '工资收入', icon: '💼', color: '#34C759' },
+  { id: 'side', name: '兼职收入', icon: '🛠️', color: '#BF5AF2' },
+  { id: 'other', name: '其他收入', icon: '💰', color: '#8E8E93' },
+];
 
-export const PAY_METHODS = ['微信', '支付宝', '云闪付', '京东', '现金', '银行卡'];
+export const DEFAULT_PAY_METHODS = ['微信', '支付宝', '银行卡', '云闪付', '现金'];
 
-export const TX_TYPES = {
-  income:  '收入',
-  expense: '支出',
-  deposit: '存入愿望',
-};
+export const TX_TYPES = { income: '收入', expense: '支出', funding: '注资' };
 
-/** 默认空账本 */
-export function emptyLedger() {
-  return {
-    version: SCHEMA_VERSION,
-    transactions: [],
-    goals: [],
-    settings: { monthlyIncome: null, monthlyEssential: null },
-    meta: { createdAt: Date.now(), updatedAt: Date.now(), nextId: 1 },
-  };
-}
-
-/* ---------------- 工具 ---------------- */
+/* ---------------- 通用工具 ---------------- */
 
 export const uid = (prefix) =>
   `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+export function round2(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.round(v * 100) / 100;
+}
 
 export function todayStr(offsetDays = 0) {
   const d = new Date(Date.now() + offsetDays * 86400000);
@@ -55,7 +71,7 @@ export function todayStr(offsetDays = 0) {
 }
 
 export function monthKey(dateStr) {
-  return (dateStr || '').slice(0, 7); // "2026-08"
+  return (dateStr || '').slice(0, 7); // "2026-12"
 }
 
 export function prevMonthKey(m) {
@@ -64,7 +80,18 @@ export function prevMonthKey(m) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-/** 金额键盘按键处理（纯函数，供单测）。key ∈ {'0'..'9', '.', 'del'}，返回新金额字符串 */
+export function nextMonthKey(m) {
+  const [y, mo] = (m || monthKey(todayStr())).split('-').map(Number);
+  const d = new Date(y, mo, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function monthLabel(m) {
+  const [y, mo] = (m || '').split('-');
+  return `${y}年${Number(mo)}月`;
+}
+
+/** 金额键盘按键处理（纯函数）。key ∈ {'0'..'9', '.', 'del'} */
 export function pressAmountKey(amount, key) {
   const cur = String(amount ?? '');
   if (key === 'del') return cur.slice(0, -1);
@@ -72,15 +99,31 @@ export function pressAmountKey(amount, key) {
     if (cur.includes('.')) return cur;
     return cur + '.';
   }
-  if (cur.includes('.') && cur.split('.')[1].length >= 2) return cur; // 最多两位小数
-  if (cur === '0' && key === '0') return cur; // 0 后不能再输入 0
-  if (cur === '0') return key; // 0 开头替换为数字，避免 "05"
+  if (cur.includes('.') && cur.split('.')[1].length >= 2) return cur;
+  if (cur === '0' && key === '0') return cur;
+  if (cur === '0') return key;
   return cur + key;
 }
 
 export function fmtMoney(n, currency = '¥') {
-  const v = Math.round((Number(n) || 0) * 100) / 100;
-  return `${currency}${v.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  const v = round2(n);
+  const sign = v < 0 ? '-' : '';
+  return `${sign}${currency}${Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+/** 不带货币符号的千分位 */
+export function fmtNum(n) {
+  const v = round2(n);
+  const sign = v < 0 ? '-' : '';
+  return `${sign}${Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+/** 输入框金额字符串 → 千分位显示（保留用户正在输入的小数点） */
+export function moneyStr(amount) {
+  if (amount === '' || amount === null || amount === undefined) return '0';
+  const [i, d] = String(amount).split('.');
+  const int = (i || '0').replace(/^0+(?=\d)/, '');
+  return `${(int.replace(/\B(?=(\d{3})+(?!\d))/g, ',') || '0')}${d !== undefined ? '.' + d : ''}`;
 }
 
 export function daysBetween(fromStr, toStr) {
@@ -89,257 +132,549 @@ export function daysBetween(fromStr, toStr) {
   return Math.round((b - a) / 86400000);
 }
 
-/* ---------------- 交易校验 ---------------- */
-
-export function validateTransaction(t) {
-  const errs = [];
-  if (!t || typeof t !== 'object') return ['交易对象无效'];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date || '')) errs.push('日期格式应为 YYYY-MM-DD');
-  if (!['income', 'expense', 'deposit'].includes(t.type)) errs.push('类型无效');
-  if (t.type === 'income') {
-    if (!INCOME_ACCOUNTS[t.account]) errs.push('收入账户无效');
-  } else if (t.type === 'expense') {
-    if (!ACCOUNTS[t.account]) errs.push('支出账户无效');
-  } else {
-    if (t.account !== 'wish') errs.push('存入愿望必须使用愿望账户');
-    if (!t.goalId) errs.push('存入愿望必须关联目标');
-    if (Number(t.amount) <= 0) errs.push('存入金额须为正数');
-  }
-  if (!Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0) errs.push('金额须为正数');
-  return errs;
+/** 本月还剩几天（含今天） */
+export function daysLeftInMonth(today) {
+  const t = today || todayStr();
+  const [y, mo] = t.split('-').map(Number);
+  const last = new Date(y, mo, 0).getDate();
+  return Math.max(0, last - Number(t.slice(8, 10)) + 1);
 }
 
-export function normalizeTransaction(raw) {
-  const t = {
-    id: raw.id || uid('t'),
-    date: raw.date || todayStr(),
-    type: raw.type,
-    account: raw.account,
-    amount: Math.round((Number(raw.amount) || 0) * 100) / 100,
-    note: (raw.note || '').trim().slice(0, 200),
-    payMethod: raw.payMethod || '',
-    goalId: raw.goalId || null,
-    createdAt: raw.createdAt || Date.now(),
-    updatedAt: Date.now(),
+/* ---------------- 账本结构 ---------------- */
+
+export function emptyLedger() {
+  return {
+    version: SCHEMA_VERSION,
+    accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a, tags: [...a.tags] })),
+    incomeSources: DEFAULT_INCOME_SOURCES.map((s) => ({ ...s })),
+    payMethods: [...DEFAULT_PAY_METHODS],
+    transactions: [],
+    balances: {}, // { '2026-12': { life: 1234.5 } } 月底实填的实际余额（对账用）
+    goals: [], // 旧版愿望目标：保留不展示，避免数据丢失
+    settings: {},
+    meta: { createdAt: Date.now(), updatedAt: Date.now(), nextId: 1 },
   };
-  return t;
 }
 
-/* ---------------- 汇总统计 ---------------- */
-
-export function accountLabel(type, key) {
-  return type === 'income'
-    ? (INCOME_ACCOUNTS[key] || {}).name || key
-    : (ACCOUNTS[key] || {}).name || key;
+/** 补全 v2 账本可能缺失的字段（用户手改过 / 云端旧结构） */
+export function ensureData(raw) {
+  const base = emptyLedger();
+  if (!raw || typeof raw !== 'object') return base;
+  const data = {
+    ...base,
+    ...raw,
+    version: SCHEMA_VERSION,
+    accounts: Array.isArray(raw.accounts) && raw.accounts.length ? raw.accounts : base.accounts,
+    incomeSources: Array.isArray(raw.incomeSources) && raw.incomeSources.length ? raw.incomeSources : base.incomeSources,
+    payMethods: Array.isArray(raw.payMethods) && raw.payMethods.length ? raw.payMethods : base.payMethods,
+    transactions: Array.isArray(raw.transactions) ? raw.transactions : [],
+    balances: raw.balances && typeof raw.balances === 'object' ? raw.balances : {},
+    goals: Array.isArray(raw.goals) ? raw.goals : [],
+    settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
+    meta: { ...base.meta, ...(raw.meta || {}) },
+  };
+  // 账户字段补全（老账户可能缺 bank/budget/tags/priority）
+  data.accounts = data.accounts.map((a) => ({
+    id: a.id,
+    name: a.name || a.id,
+    bank: a.bank || '',
+    icon: a.icon || '💳',
+    color: a.color || '#8E8E93',
+    budget: round2(a.budget),
+    openingBalance: round2(a.openingBalance),
+    priority: Number.isFinite(Number(a.priority)) ? Number(a.priority) : 99,
+    desc: a.desc || '',
+    tags: Array.isArray(a.tags) ? a.tags : [],
+  }));
+  return data;
 }
 
-/**
- * 汇总某月（或全部）收支。
- * @param {Array} txs 交易数组
- * @param {string} [m] 月份 'YYYY-MM'，省略则全部
- * @returns {{income, expense, deposit, byAccount:Object, byIncome:Object}}
- */
-export function summarize(txs, m) {
-  const out = { income: 0, expense: 0, deposit: 0, byAccount: {}, byIncome: {} };
-  for (const t of txs) {
-    if (m && monthKey(t.date) !== m) continue;
-    const amt = Number(t.amount) || 0;
-    if (t.type === 'income') {
-      out.income += amt;
-      out.byIncome[t.account] = (out.byIncome[t.account] || 0) + amt;
-    } else if (t.type === 'expense') {
-      out.expense += amt;
-      out.byAccount[t.account] = (out.byAccount[t.account] || 0) + amt;
-    } else {
-      out.deposit += amt; // 存入愿望基金 = 储蓄，不计入开销
+/** v1（消费分类账户）→ v2（资金容器账户）迁移 */
+const V1_EXPENSE_MAP = {
+  life: 'life',   // 生活 → 生活
+  study: 'life',  // 学习买书 → 生活
+  fun: 'wish',    // 娱乐非必要 → 愿望
+  urgent: 'life', // 医疗意外 → 生活
+  wish: 'wish',   // 愿望 → 愿望
+  other: 'life',  // 兜底 → 生活
+};
+const V1_INCOME_MAP = { salary: 'salary', side: 'side', bonus: 'other', invest: 'other', otherIn: 'other' };
+
+export function migrateLedger(raw) {
+  if (!raw || typeof raw !== 'object') return emptyLedger();
+  if (Number(raw.version) >= SCHEMA_VERSION) return ensureData(raw);
+
+  const data = emptyLedger();
+  data.meta = { ...data.meta, ...(raw.meta || {}) };
+  data.goals = Array.isArray(raw.goals) ? raw.goals : [];
+  data.settings = raw.settings || {};
+
+  for (const t of raw.transactions || []) {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(t.date || '') ? t.date : todayStr();
+    const amount = round2(t.amount);
+    if (!(amount > 0)) continue;
+
+    if (t.type === 'expense') {
+      data.transactions.push({
+        id: t.id || uid('t'),
+        type: 'expense',
+        date,
+        amount,
+        accountId: V1_EXPENSE_MAP[t.account] || 'life',
+        note: t.note || '',
+        payMethod: t.payMethod || '',
+        createdAt: t.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      });
+    } else if (t.type === 'income') {
+      // 旧版收入不进账户：迁移后为「待分配」，由用户在首页分配
+      data.transactions.push({
+        id: t.id || uid('t'),
+        type: 'income',
+        date,
+        amount,
+        source: V1_INCOME_MAP[t.account] || 'other',
+        allocations: [],
+        note: t.note || '',
+        payMethod: '',
+        createdAt: t.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      });
+    } else if (t.type === 'deposit') {
+      // 旧版「存入愿望」= 只往愿望账户放钱，不算收入
+      data.transactions.push({
+        id: t.id || uid('t'),
+        type: 'funding',
+        date,
+        amount,
+        allocations: [{ accountId: 'wish', amount }],
+        note: t.note || '（旧版愿望存入）',
+        payMethod: '',
+        createdAt: t.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      });
     }
   }
+  return ensureData(data);
+}
+
+/* ---------------- 取用 ---------------- */
+
+export function accountsOf(data) {
+  const list = data && Array.isArray(data.accounts) && data.accounts.length ? data.accounts : DEFAULT_ACCOUNTS;
+  return list;
+}
+
+export function accountMap(data) {
+  const out = {};
+  for (const a of accountsOf(data)) out[a.id] = a;
   return out;
 }
 
-/** 计算每个愿望的已存金额与剩余 */
-export function goalProgress(goals, txs) {
-  const byGoal = {};
-  for (const g of goals) byGoal[g.id] = { deposit: 0, spent: 0 };
-  for (const t of txs) {
-    if (!t.goalId || !byGoal[t.goalId]) continue;
-    if (t.type === 'deposit') byGoal[t.goalId].deposit += Number(t.amount) || 0;
-    if (t.type === 'expense' && t.account === 'wish') byGoal[t.goalId].spent += Number(t.amount) || 0;
-  }
-  return goals.map((g) => {
-    const d = byGoal[g.id] || { deposit: 0, spent: 0 };
-    const saved = Math.max(0, d.deposit - d.spent);
-    const remain = Math.max(0, g.target - saved);
-    return { ...g, saved, spent: d.spent, remain, achieved: saved >= g.target };
-  });
+export function sourcesOf(data) {
+  return data && Array.isArray(data.incomeSources) && data.incomeSources.length ? data.incomeSources : DEFAULT_INCOME_SOURCES;
 }
 
-/** 愿望基金总余额 = 全部存入 − 全部愿望支出（跨愿望累计，不受删除愿望影响） */
-export function wishFundBalance(txs) {
-  let balance = 0;
-  for (const t of txs) {
-    if (t.type === 'deposit') balance += Number(t.amount) || 0;
-    if (t.type === 'expense' && t.account === 'wish') balance -= Number(t.amount) || 0;
-  }
-  return Math.max(0, balance);
+export function sourceName(data, id) {
+  const s = sourcesOf(data).find((x) => x.id === id);
+  return s ? s.name : (id || '收入');
 }
 
-/* ---------------- 愿望存钱计划算法 ---------------- */
+export function payMethodsOf(data) {
+  return data && Array.isArray(data.payMethods) && data.payMethods.length ? data.payMethods : DEFAULT_PAY_METHODS;
+}
+
+export function accountName(data, id) {
+  const a = accountMap(data)[id];
+  return a ? a.name : (id || '—');
+}
+
+/* ---------------- 分配 ---------------- */
+
+export function allocTotal(allocations) {
+  let s = 0;
+  for (const a of allocations || []) s += round2(a.amount);
+  return round2(s);
+}
+
+/** 收入里还没分配出去的金额 */
+export function unallocatedOf(tx) {
+  if (!tx || tx.type !== 'income') return 0;
+  return Math.max(0, round2(round2(tx.amount) - allocTotal(tx.allocations)));
+}
+
+/** 全部历史待分配金额（钱已到账但还没归入任何账户） */
+export function pendingTotal(data) {
+  let s = 0;
+  for (const t of (data && data.transactions) || []) s += unallocatedOf(t);
+  return round2(s);
+}
 
 /**
- * 计算某愿望的存钱计划。
- * @param {object} goal 愿望 {target, deadline, saved}
- * @param {object} cfg 能力配置 {monthlyIncome, monthlyEssential}
- * @param {string} [today] 今天 'YYYY-MM-DD'
- * @returns {{ok, months, monthly, affordable, weekly, monthlyAffordable, note, finishBy}}
+ * 分配方案。
+ * byBudget=true：固定额账户先按预算填满，剩下的全给「无预算账户」（理财）—— 工资场景
+ * byBudget=false：整笔进「无预算账户」—— 兼职/其他收入场景
+ * @returns {Object} { [accountId]: amount }
  */
-export function planGoal(goal, cfg, today) {
-  const todayStr0 = today || todayStr();
-  const days = Math.max(0, daysBetween(todayStr0, goal.deadline || todayStr0));
-  const months = Math.max(1, Math.ceil(days / 30));
-  const remain = Math.max(0, Number(goal.target) - Number(goal.saved || 0));
-  const monthly = Math.ceil((remain / months) * 100) / 100; // 向上取整到分
-
-  const income = Number(cfg.monthlyIncome) || 0;
-  const essential = Number(cfg.monthlyEssential) || 0;
-  const monthlyAffordable = Math.max(0, income - essential);
-  const weekly = Math.ceil((monthly / 4.33) * 100) / 100;
-
-  const finishBy = goal.deadline || todayStr0;
-
-  if (days <= 0) {
-    return { ok: false, months, monthly, weekly, monthlyAffordable, finishBy, note: '目标日期已到，请调整期限' };
+export function planAllocation(data, amount, { byBudget = true } = {}) {
+  const accs = accountsOf(data);
+  const out = {};
+  const sink = accs.find((a) => !(a.budget > 0)) || accs[accs.length - 1];
+  if (!byBudget) {
+    if (sink) out[sink.id] = round2(amount);
+    return out;
   }
-  if (monthlyAffordable <= 0) {
-    return { ok: false, months, monthly, weekly, monthlyAffordable, finishBy, note: '每月可支配为零，先调整收入/必要开销配置' };
+  let left = round2(amount);
+  const ordered = [...accs].sort((a, b) => (a.priority || 99) - (b.priority || 99));
+  for (const a of ordered) {
+    if (!(a.budget > 0)) continue;
+    const v = round2(Math.min(a.budget, left));
+    if (v > 0) {
+      out[a.id] = v;
+      left = round2(left - v);
+    }
   }
-  if (monthly > monthlyAffordable) {
-    return {
-      ok: false, months, monthly, weekly, monthlyAffordable, finishBy,
-      note: `每月需存 ${fmtMoney(monthly)}，超出可支配 ${fmtMoney(monthlyAffordable)}，建议延长期限或调低目标`,
-    };
-  }
-  return {
-    ok: true, months, monthly, weekly, monthlyAffordable, finishBy,
-    note: `每月存 ${fmtMoney(monthly)}（约每周 ${fmtMoney(weekly)}），预计 ${finishBy} 达成`,
+  if (left > 0 && sink) out[sink.id] = round2((out[sink.id] || 0) + left);
+  return out;
+}
+
+/** 待分配的收入列表（按月，不含该月之后的） */
+export function pendingList(data, month) {
+  return ((data && data.transactions) || [])
+    .filter((t) => t.type === 'income' && unallocatedOf(t) > 0.005)
+    .filter((t) => !month || monthKey(t.date) <= month)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
+/* ---------------- 校验与规范化 ---------------- */
+
+export function normalizeAllocations(list) {
+  return (list || [])
+    .map((a) => ({ accountId: a.accountId, amount: round2(a.amount) }))
+    .filter((a) => a.accountId && a.amount > 0);
+}
+
+export function normalizeTransaction(raw, data) {
+  const t = {
+    id: raw.id || uid('t'),
+    type: raw.type,
+    date: raw.date || todayStr(),
+    amount: round2(raw.amount),
+    note: (raw.note || '').trim().slice(0, 200),
+    payMethod: raw.payMethod || '',
+    createdAt: raw.createdAt || Date.now(),
+    updatedAt: Date.now(),
   };
+  if (raw.type === 'expense') {
+    t.accountId = raw.accountId;
+    t.source = undefined;
+    t.allocations = undefined;
+  } else {
+    t.source = raw.type === 'income' ? (raw.source || (sourcesOf(data)[0] || {}).id) : undefined;
+    t.allocations = normalizeAllocations(raw.allocations);
+    t.accountId = undefined;
+    t.payMethod = '';
+  }
+  return t;
 }
 
-/** 依据最近 3 个月的必要开销（生活+学习+应急）均值估算月必要开销 */
-export function estimateEssential(txs, months = 3) {
-  const now = new Date();
-  const keys = [];
-  for (let i = 1; i <= months; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-    keys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+export function validateTransaction(t, data) {
+  const errs = [];
+  if (!t || typeof t !== 'object') return ['交易对象无效'];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date || '')) errs.push('日期格式应为 YYYY-MM-DD');
+  if (!['income', 'expense', 'funding'].includes(t.type)) errs.push('类型无效');
+  if (!Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0) errs.push('金额须为正数');
+
+  if (t.type === 'expense') {
+    if (!accountMap(data)[t.accountId]) errs.push('请选择支出账户');
+  } else {
+    const total = allocTotal(t.allocations);
+    if (t.type === 'income') {
+      if (!sourcesOf(data).some((s) => s.id === t.source)) errs.push('请选择收入来源');
+      if (total > round2(t.amount) + 0.005) errs.push('分配总额不能超过收入金额');
+    } else {
+      if (!(total > 0)) errs.push('注资金额须大于 0');
+      if (Math.abs(total - round2(t.amount)) > 0.005) errs.push('注资金额与收入金额不一致');
+    }
+    for (const a of t.allocations || []) {
+      if (!accountMap(data)[a.accountId]) errs.push('分配账户无效');
+    }
   }
-  let total = 0;
-  for (const t of txs) {
-    if (t.type !== 'expense') continue;
-    if (!keys.includes(monthKey(t.date))) continue;
-    if (['life', 'study', 'urgent'].includes(t.account)) total += Number(t.amount) || 0;
-  }
-  return Math.round((total / months) * 100) / 100;
+  return errs;
 }
 
-/* ---------------- CSV 导出 ---------------- */
+/* ---------------- 月度核算 ---------------- */
+
+/**
+ * 某月的完整账目。
+ * @returns {{
+ *   month, income, allocated, unallocated, expense, funding, net, savingRate,
+ *   bySource, byAccount, accounts:Array, pending:Array
+ * }}
+ */
+export function monthStats(data, month) {
+  const m = month || monthKey(todayStr());
+  const accs = accountsOf(data);
+  const opening = {};
+  const inflow = {};
+  const outflow = {};
+  const fund = {};
+  for (const a of accs) {
+    opening[a.id] = round2(a.openingBalance);
+    inflow[a.id] = 0;
+    outflow[a.id] = 0;
+    fund[a.id] = 0;
+  }
+
+  const st = {
+    month: m, income: 0, allocated: 0, unallocated: 0, expense: 0, funding: 0,
+    net: 0, savingRate: 0, bySource: {}, byAccount: {}, accounts: [], pending: [],
+  };
+
+  for (const tx of (data && data.transactions) || []) {
+    const mk = monthKey(tx.date);
+    if (!mk || mk > m) continue; // 该月之后的不影响期初与本月
+    const before = mk < m;
+    const amt = round2(tx.amount);
+
+    if (tx.type === 'expense') {
+      const id = tx.accountId;
+      if (id in outflow) {
+        if (before) opening[id] -= amt;
+        else outflow[id] += amt;
+      }
+      if (!before) {
+        st.expense = round2(st.expense + amt);
+        st.byAccount[id] = round2((st.byAccount[id] || 0) + amt);
+      }
+      continue;
+    }
+
+    // income / funding
+    for (const al of tx.allocations || []) {
+      const id = al.accountId;
+      if (!(id in inflow)) continue;
+      const v = round2(al.amount);
+      if (before) opening[id] += v;
+      else if (tx.type === 'income') inflow[id] += v;
+      else fund[id] += v;
+    }
+
+    if (!before) {
+      if (tx.type === 'income') {
+        st.income = round2(st.income + amt);
+        st.allocated = round2(st.allocated + allocTotal(tx.allocations));
+        st.unallocated = round2(st.unallocated + unallocatedOf(tx));
+        st.bySource[tx.source] = round2((st.bySource[tx.source] || 0) + amt);
+        if (unallocatedOf(tx) > 0.005) st.pending.push(tx);
+      } else {
+        st.funding = round2(st.funding + amt);
+      }
+    }
+  }
+
+  st.accounts = accs.map((a) => {
+    const op = round2(opening[a.id]);
+    const inf = round2(inflow[a.id]);
+    const fnd = round2(fund[a.id]);
+    const out = round2(outflow[a.id]);
+    return {
+      id: a.id, name: a.name, bank: a.bank, icon: a.icon, color: a.color,
+      budget: round2(a.budget), desc: a.desc || '',
+      opening: op, inflow: inf, funding: fnd, outflow: out,
+      closing: round2(op + inf + fnd - out),
+    };
+  });
+
+  st.net = round2(st.income - st.expense);
+  st.savingRate = st.income > 0 ? Math.round((st.net / st.income) * 100) : 0;
+  st.totalAssets = round2(st.accounts.reduce((s, a) => s + a.closing, 0) + pendingTotal(data));
+  return st;
+}
+
+/** 历史所有月份的键（含本月），升序 */
+export function allMonths(data) {
+  const set = new Set([monthKey(todayStr())]);
+  for (const t of (data && data.transactions) || []) {
+    const mk = monthKey(t.date);
+    if (mk) set.add(mk);
+  }
+  return [...set].sort();
+}
+
+/* ---------------- 月底核对 ---------------- */
+
+/**
+ * 四条核对 + 账实对照。
+ * checks[].ok=false 表示需要关注（不是系统错误，而是账没对平）
+ */
+export function reconcile(data, month) {
+  const m = month || monthKey(todayStr());
+  const st = monthStats(data, m);
+  const actualList = (data && data.balances && data.balances[m]) || {};
+
+  const rows = st.accounts.map((a) => {
+    const rawActual = actualList[a.id];
+    const has = rawActual !== undefined && rawActual !== null && rawActual !== '' && Number.isFinite(Number(rawActual));
+    const actual = has ? round2(rawActual) : null;
+    return { ...a, actual, diff: has ? round2(actual - a.closing) : null };
+  });
+
+  const sumIn = round2(rows.reduce((s, r) => s + r.inflow, 0));
+  const sumOut = round2(rows.reduce((s, r) => s + r.outflow, 0));
+  const balanceOk = rows.every(
+    (r) => Math.abs(round2(r.opening + r.inflow + r.funding - r.outflow) - r.closing) < 0.01
+  );
+  const filled = rows.filter((r) => r.diff !== null);
+  const actualOk = filled.length > 0 && filled.every((r) => Math.abs(r.diff) < 0.01);
+
+  const checks = [
+    {
+      id: 'alloc',
+      label: '收入总额 = 各账户分配总额',
+      ok: st.unallocated < 0.01,
+      detail: st.unallocated > 0.005
+        ? `收入 ${fmtMoney(st.income)} = 已分配 ${fmtMoney(st.allocated)} + 待分配 ${fmtMoney(st.unallocated)}`
+        : `收入 ${fmtMoney(st.income)}，已全部分配到账户`,
+    },
+    {
+      id: 'balance',
+      label: '期初 + 本月分配 − 本月支出 = 期末',
+      ok: balanceOk,
+      detail: balanceOk
+        ? `${rows.length} 个账户逐个校验通过（分配合计 ${fmtMoney(sumIn)}）`
+        : '存在账户余额不平，请检查记录',
+    },
+    {
+      id: 'category',
+      label: '支出分类汇总 = 各账户扣减',
+      ok: Math.abs(sumOut - st.expense) < 0.01,
+      detail: `支出 ${fmtMoney(st.expense)} = 各账户扣减合计 ${fmtMoney(sumOut)}`,
+    },
+    {
+      id: 'overview',
+      label: '总收入 − 总支出 = 本月结余',
+      ok: st.net >= 0,
+      detail: `${fmtMoney(st.income)} − ${fmtMoney(st.expense)} = ${fmtMoney(st.net)}`,
+    },
+  ];
+
+  if (filled.length) {
+    checks.push({
+      id: 'actual',
+      label: '账面余额 = 实际余额（账实核对）',
+      ok: actualOk,
+      detail: actualOk
+        ? `已录入 ${filled.length} 个账户的实际余额，全部一致`
+        : `${filled.filter((r) => Math.abs(r.diff) >= 0.01).length} 个账户存在差异，见下表`,
+    });
+  }
+
+  return { month: m, stats: st, rows, checks, hasActual: filled.length > 0 };
+}
+
+/** 保存某月实填的实际余额 */
+export function setActualBalances(data, month, map) {
+  data.balances = data.balances || {};
+  data.balances[month] = { ...(data.balances[month] || {}), ...map };
+}
+
+/* ---------------- 小结（本地规则，隐私安全） ---------------- */
+
+export function generateInsight(data, month) {
+  const m = month || monthKey(todayStr());
+  const st = monthStats(data, m);
+  const prev = monthStats(data, prevMonthKey(m));
+  const advice = [];
+  let summary = '';
+
+  if (st.income > 0) {
+    summary = `本月收入 ${fmtMoney(st.income)}，已分配 ${fmtMoney(st.allocated)}`;
+    if (st.unallocated > 0.005) summary += `，还有 ${fmtMoney(st.unallocated)} 待分配`;
+    summary += `；支出 ${fmtMoney(st.expense)}，结余 ${fmtMoney(st.net)}（结余率 ${st.savingRate}%）。`;
+  } else if (st.expense > 0) {
+    summary = `本月还没记收入，已支出 ${fmtMoney(st.expense)}。`;
+  } else {
+    summary = '本月还没有记录，先记一笔收入并分配到账户吧。';
+  }
+
+  if (st.unallocated > 0.005) advice.push(`还有 ${fmtMoney(st.unallocated)} 待分配，分配后账户余额才完整`);
+
+  for (const a of st.accounts) {
+    if (a.budget > 0 && a.outflow > a.budget) {
+      advice.push(`${a.name} 已超预算 ${fmtMoney(a.outflow - a.budget)}（预算 ${fmtMoney(a.budget)}）`);
+    }
+  }
+
+  const over80 = st.accounts.filter((a) => a.budget > 0 && a.outflow <= a.budget && a.outflow / a.budget >= 0.8);
+  if (over80.length) advice.push(`${over80.map((a) => a.name).join('、')} 预算已用超 80%，注意节奏`);
+
+  if (prev.income > 0 && st.income > 0) {
+    const diff = round2(st.income - prev.income);
+    if (Math.abs(diff) >= 1) advice.push(`收入较上月${diff > 0 ? '增加' : '减少'} ${fmtMoney(Math.abs(diff))}`);
+  }
+  if (st.income > 0 && st.savingRate < 0) advice.push('本月支出已超过收入，建议收紧');
+  else if (st.income > 0 && st.savingRate < 20) advice.push(`结余率 ${st.savingRate}% 偏低，建议提到 20% 以上`);
+
+  if (!advice.length && st.income > 0) advice.push('本月账目健康，继续保持');
+
+  return { summary, advice };
+}
+
+/* ---------------- CSV ---------------- */
 
 function csvEscape(v) {
   const s = String(v ?? '');
-  // 防 CSV 公式注入：= + @ 开头、- 后接非数字、制表/回车开头 → 前缀单引号中性化（Excel/WPS 视为文本）
-  // 注意：- 后接数字（如金额 -30）不处理，保证金额列仍是数值
+  // 防 CSV 公式注入：= + @ 开头、- 后接非数字、制表/回车开头 → 前缀单引号
   const dangerous = /^[=+@]/.test(s) || /^-(?!\d)/.test(s) || /^[\t\r]/.test(s);
   const escaped = s.replace(/"/g, '""');
   const needsQuote = /[",\n\r]/.test(escaped);
-  if (dangerous) {
-    return needsQuote ? `"'${escaped}"` : `'${escaped}`;
-  }
+  if (dangerous) return needsQuote ? `"'${escaped}"` : `'${escaped}`;
   return needsQuote ? `"${escaped}"` : escaped;
 }
 
-/** 交易明细 CSV（UTF-8 BOM，Excel 可直接打开） */
-export function transactionsCsv(txs, goals) {
-  const goalName = (id) => (goals.find((g) => g.id === id) || {}).name || '';
-  const head = ['日期', '类型', '账户', '金额(元)', '备注', '支付方式', '关联愿望'];
-  const rows = txs.map((t) => [
-    t.date,
-    TX_TYPES[t.type] || t.type,
-    accountLabel(t.type, t.account),
-    t.type === 'expense' ? `-${t.amount}` : String(t.amount),
-    t.note,
-    t.payMethod,
-    t.goalId ? goalName(t.goalId) : '',
-  ]);
-  const csv = [head, ...rows].map((r) => r.map(csvEscape).join(',')).join('\r\n');
-  return '\uFEFF' + csv;
+function toCsv(rows) {
+  return '\uFEFF' + rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
 }
 
-/** 按账户汇总 CSV */
-export function summaryCsv(txs) {
-  const total = summarize(txs);
-  const lines = [['账户', '类型', '金额(元)']];
-  lines.push(['合计收入', 'income', String(total.income)]);
-  lines.push(['合计支出', 'expense', String(total.expense)]);
-  lines.push(['净结余', 'net', String(total.income - total.expense - total.deposit)]);
-  lines.push(['存入愿望基金', 'deposit', String(total.deposit)]);
-  lines.push([]);
-  for (const key of Object.keys(ACCOUNTS)) {
-    if (total.byAccount[key]) lines.push([ACCOUNTS[key].name, 'expense', String(total.byAccount[key])]);
-  }
-  for (const key of Object.keys(INCOME_ACCOUNTS)) {
-    if (total.byIncome[key]) lines.push([INCOME_ACCOUNTS[key].name, 'income', String(total.byIncome[key])]);
-  }
-  const csv = lines.map((r) => r.map(csvEscape).join(',')).join('\r\n');
-  return '\uFEFF' + csv;
+/** 交易明细 CSV */
+export function transactionsCsv(data) {
+  const head = ['日期', '类型', '账户/来源', '金额(元)', '备注', '支付方式', '分配明细'];
+  const rows = [...(data.transactions || [])]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((t) => {
+      if (t.type === 'expense') {
+        return [t.date, '支出', accountName(data, t.accountId), `-${round2(t.amount)}`, t.note, t.payMethod, ''];
+      }
+      const detail = (t.allocations || [])
+        .map((a) => `${accountName(data, a.accountId)} ${round2(a.amount)}`)
+        .join(' / ');
+      return [
+        t.date,
+        t.type === 'income' ? '收入' : '注资',
+        t.type === 'income' ? sourceName(data, t.source) : '注资',
+        String(round2(t.amount)),
+        t.note,
+        '',
+        detail,
+      ];
+    });
+  return toCsv([head, ...rows]);
 }
 
-/* ---------------- 消费小结/建议（本地规则，隐私安全，不依赖外部模型） ---------------- */
-
-/**
- * 基于账本数据生成消费小结与建议。
- * @returns {{composition:{summary:string,advice:string[]}, trend:{summary:string,advice:string[]}}}
- */
-export function generateInsights(txs) {
-  const cur = monthKey(todayStr());
-  const prev = prevMonthKey(cur);
-  const s = summarize(txs, cur);
-  const ps = summarize(txs, prev);
-
-  // —— 支出构成小结 ——
-  const top = Object.entries(s.byAccount).sort((a, b) => b[1] - a[1])[0];
-  const topName = top ? (ACCOUNTS[top[0]]?.name || top[0]) : '';
-  const topPct = s.expense > 0 && top ? Math.round((top[1] / s.expense) * 100) : 0;
-  const nonEssential = (s.byAccount.fun || 0) + (s.byAccount.wish || 0);
-  const nonEssPct = s.expense > 0 ? Math.round((nonEssential / s.expense) * 100) : 0;
-
-  const composition = {
-    summary: s.expense > 0
-      ? `本月支出 ${fmtMoney(s.expense)}${topName ? `，主要花在${topName}（${topPct}%）` : ''}；非必要开销占比 ${nonEssPct}%。`
-      : '本月暂无支出记录。',
-    advice: [],
-  };
-  if (s.expense > 0) {
-    if (nonEssPct > 30) composition.advice.push(`非必要开销（娱乐/愿望）占比 ${nonEssPct}%，已超 30%，建议适当收紧`);
-    else composition.advice.push(`非必要开销控制在 ${nonEssPct}%，保持得不错`);
+/** 某月账户汇总 CSV（期初 / 流入 / 流出 / 期末） */
+export function monthSummaryCsv(data, month) {
+  const m = month || monthKey(todayStr());
+  const rc = reconcile(data, m);
+  const rows = [['账户', '银行', '期初(元)', '本月分配', '本月支出', '期末(元)', '预算']];
+  for (const r of rc.rows) {
+    rows.push([r.name, r.bank, String(r.opening), String(r.inflow + r.funding), String(r.outflow), String(r.closing), String(r.budget)]);
   }
-  if ((s.byAccount.urgent || 0) > 0) composition.advice.push(`本月应急支出 ${fmtMoney(s.byAccount.urgent)}，建议保留应急账户储备`);
-
-  // —— 趋势小结 ——
-  const diff = s.expense - ps.expense;
-  const diffPct = ps.expense > 0 ? Math.round((Math.abs(diff) / ps.expense) * 100) : 0;
-  const savingRate = s.income > 0 ? Math.round(((s.income - s.expense) / s.income) * 100) : 0;
-
-  const trend = {
-    summary: ps.expense > 0
-      ? `本月支出 ${fmtMoney(s.expense)}，较上月${diff >= 0 ? '增加' : '减少'} ${diffPct}%；结余率 ${savingRate}%。`
-      : '上月暂无数据，再记一两个月就能生成趋势小结。',
-    advice: [],
-  };
-  if (s.income > 0) {
-    if (savingRate < 0) trend.advice.push('本月支出已超过收入，建议立即控制开销');
-    else if (savingRate < 20) trend.advice.push(`结余率 ${savingRate}% 偏低，建议提升到 20% 以上`);
-    else trend.advice.push(`结余率 ${savingRate}%，财务状况健康`);
-  }
-
-  return { composition, trend };
+  rows.push([]);
+  rows.push(['本月收入', String(rc.stats.income)]);
+  rows.push(['已分配', String(rc.stats.allocated)]);
+  rows.push(['待分配', String(rc.stats.unallocated)]);
+  rows.push(['本月支出', String(rc.stats.expense)]);
+  rows.push(['本月结余', String(rc.stats.net)]);
+  return toCsv(rows);
 }

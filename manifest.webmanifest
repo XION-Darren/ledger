@@ -1,7 +1,7 @@
 {
   "name": "流水账 · Ledger",
   "short_name": "流水账",
-  "description": "记录每天开销，理性消费，实现愿望",
+  "description": "收入分配到账户、从账户支出、月底图表核对",
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",

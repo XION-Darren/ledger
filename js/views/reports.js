@@ -1,72 +1,138 @@
 /**
- * views/reports.js — 报表：分类占比、收支趋势、CSV 导出
+ * views/reports.js — 统计：收支构成、账户汇总、趋势、月底核对、CSV 导出
  */
 
 import * as models from '../models.js';
 import { donut, bars, esc } from '../charts.js';
-import { rerender } from '../app.js';
+import { app, rerender, toast, saveActualBalances } from '../app.js';
 
 const state = { month: models.monthKey(models.todayStr()) };
 
-export function render(app) {
-  const s = models.summarize(app.data.transactions, state.month);
+function legendRows(items, total, emptyText) {
+  if (!items.length) return `<div class="empty-hint">${esc(emptyText)}</div>`;
+  return items.map((it) => `
+    <div class="legend-row">
+      <span class="legend-dot" style="background:${esc(it.color)}"></span>
+      <span class="legend-name">${esc(it.name)}</span>
+      <span class="legend-val">${esc(models.fmtMoney(it.value))}</span>
+      <span class="legend-pct">${total > 0 ? ((it.value / total) * 100).toFixed(1) : '0.0'}%</span>
+    </div>`).join('');
+}
 
-  const acctItems = Object.entries(models.ACCOUNTS)
-    .map(([key, a]) => ({ key, ...a, value: s.byAccount[key] || 0 }))
+export function render(app) {
+  const data = app.data;
+  const m = state.month;
+  const st = models.monthStats(data, m);
+  const rc = models.reconcile(data, m);
+
+  // 收入构成
+  const incomeItems = models.sourcesOf(data)
+    .map((s) => ({ id: s.id, name: s.name, color: s.color, value: st.bySource[s.id] || 0 }))
     .filter((it) => it.value > 0)
     .sort((a, b) => b.value - a.value);
 
-  const donutSvg = donut(acctItems.map(({ name, value, color }) => ({ label: name, value, color })), {
-    centerLabel: models.fmtMoney(s.expense).replace('¥', ''),
-    centerSub: '本月支出',
-  });
+  // 支出构成
+  const expenseItems = models.accountsOf(data)
+    .map((a) => ({ id: a.id, name: a.name, color: a.color, value: st.byAccount[a.id] || 0 }))
+    .filter((it) => it.value > 0)
+    .sort((a, b) => b.value - a.value);
 
-  const legend = acctItems.length
-    ? acctItems.map((it) => `
-        <div class="legend-row">
-          <span class="legend-dot" style="background:${esc(it.color)}"></span>
-          <span class="legend-name">${esc(it.name)}</span>
-          <span class="legend-val">${esc(models.fmtMoney(it.value))}</span>
-          <span class="legend-pct">${((it.value / (s.expense || 1)) * 100).toFixed(1)}%</span>
-        </div>`).join('')
-    : '<div class="empty-hint">本月暂无支出</div>';
+  const incomeDonut = donut(incomeItems, {
+    centerLabel: models.fmtNum(st.income), centerSub: '本月收入',
+  });
+  const expenseDonut = donut(expenseItems, {
+    centerLabel: models.fmtNum(st.expense), centerSub: '本月支出',
+  });
 
   // 近 6 个月趋势
   const months6 = [];
-  const now = new Date();
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const ms = models.summarize(app.data.transactions, mk);
-    months6.push({ label: `${d.getMonth() + 1}月`, income: ms.income, expense: ms.expense });
+    let key = m;
+    for (let k = 0; k < i; k++) key = models.prevMonthKey(key);
+    const s = models.monthStats(data, key);
+    months6.push({ label: `${Number(key.slice(5))}月`, income: s.income, expense: s.expense });
   }
 
-  const net = s.income - s.expense - s.deposit;
+  // 账户汇总表
+  const acctRows = rc.rows.map((r) => {
+    const used = r.budget > 0 ? Math.min(100, (r.outflow / r.budget) * 100) : null;
+    const over = r.budget > 0 && r.outflow > r.budget;
+    return `
+    <div class="acc-sum-row">
+      <div class="asr-main">
+        <span class="acct-ico sm" style="background:${esc(r.color)}1F">${esc(r.icon)}</span>
+        <span class="asr-name">${esc(r.name)}<span class="asr-bank">${esc(r.bank || '')}</span></span>
+        <span class="asr-bal">${esc(models.fmtMoney(r.closing))}</span>
+      </div>
+      <div class="asr-nums">
+        <span>期初 <b>${esc(models.fmtNum(r.opening))}</b></span>
+        <span>进 <b class="in">+${esc(models.fmtNum(r.inflow + r.funding))}</b></span>
+        <span>出 <b class="out">${r.outflow > 0 ? '−' + esc(models.fmtNum(r.outflow)) : '—'}</b></span>
+      </div>
+      ${used !== null ? `<div class="budget thin"><div class="budget-track"><div class="budget-fill ${over ? 'over' : ''}" style="width:${used.toFixed(1)}%"></div></div></div>` : ''}
+    </div>`;
+  }).join('');
 
-  const insights = models.generateInsights(app.data.transactions);
+  // 核对
+  const checkRows = rc.checks.map((c) => `
+    <div class="check-row ${c.ok ? 'ok' : 'warn'}">
+      <span class="check-mark">${c.ok ? '✓' : '!'}</span>
+      <span class="check-body">
+        <span class="check-label">${esc(c.label)}</span>
+        <span class="check-detail">${esc(c.detail)}</span>
+      </span>
+    </div>`).join('');
+
+  const actualInputs = rc.rows.map((r) => `
+    <div class="actual-row">
+      <span class="actual-name">${esc(r.name)}<span class="actual-book">账面 ${esc(models.fmtNum(r.closing))}</span></span>
+      <input type="number" inputmode="decimal" step="0.01" placeholder="填实际" data-actual="${esc(r.id)}" value="${r.actual !== null ? esc(r.actual) : ''}">
+      <span class="actual-diff ${r.diff === null ? '' : Math.abs(r.diff) < 0.01 ? 'positive' : 'negative'}">${r.diff === null ? '—' : (r.diff > 0 ? '+' : '') + models.fmtNum(r.diff)}</span>
+    </div>`).join('');
+
+  const insight = models.generateInsight(data, m);
+  const isCurrent = m === models.monthKey(models.todayStr());
 
   return `
   <div class="month-nav">
     <button class="icon-btn" data-month-dir="-1" aria-label="上一月">‹</button>
-    <div class="month-title">${esc(state.month)}</div>
-    <button class="icon-btn" data-month-dir="1" aria-label="下一月">›</button>
+    <div class="month-title">${esc(models.monthLabel(m))}</div>
+    <button class="icon-btn" data-month-dir="1" aria-label="下一月" ${isCurrent ? 'disabled' : ''}>›</button>
   </div>
 
-  <section class="card hero mini">
-    <div class="hero-row">
-      <div><span class="hero-dot in"></span>收入 <b>${esc(models.fmtMoney(s.income))}</b></div>
-      <div><span class="hero-dot out"></span>支出 <b>${esc(models.fmtMoney(s.expense))}</b></div>
-      <div>结余 <b class="${net >= 0 ? 'positive' : 'negative'}">${esc(models.fmtMoney(net))}</b></div>
+  <section class="card overview-card">
+    <div class="ov-row">
+      <div><span class="ov-label">收入</span><b class="in">${esc(models.fmtMoney(st.income))}</b></div>
+      <div><span class="ov-label">支出</span><b class="out">${esc(models.fmtMoney(st.expense))}</b></div>
+      <div><span class="ov-label">结余</span><b class="${st.net < 0 ? 'negative' : 'positive'}">${esc(models.fmtMoney(st.net))}</b></div>
+    </div>
+    <div class="ov-meta">
+      <span>已分配 ${esc(models.fmtMoney(st.allocated))}</span>
+      <span>待分配 ${esc(models.fmtMoney(st.unallocated))}</span>
+      <span>注资 ${esc(models.fmtMoney(st.funding))}</span>
+      <span>结余率 ${st.income > 0 ? st.savingRate + '%' : '—'}</span>
     </div>
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>支出构成（${esc(state.month)}）</h2></div>
+    <div class="section-head"><h2>收入构成</h2></div>
     <div class="card chart-card">
-      <div class="donut-wrap">${donutSvg}</div>
-      <div class="legend">${legend}</div>
+      <div class="donut-wrap">${incomeDonut}</div>
+      <div class="legend">${legendRows(incomeItems, st.income, '本月暂无收入')}</div>
     </div>
-    ${insightBlock('ins-comp', '支出小结', insights.composition)}
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>支出构成</h2></div>
+    <div class="card chart-card">
+      <div class="donut-wrap">${expenseDonut}</div>
+      <div class="legend">${legendRows(expenseItems, st.expense, '本月暂无支出')}</div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>各账户汇总</h2><span class="section-sub">期初 / 流入 / 流出 / 期末</span></div>
+    <div class="card acc-sum">${acctRows}</div>
   </section>
 
   <section class="section">
@@ -75,40 +141,91 @@ export function render(app) {
       ${bars(months6)}
       <div class="trend-legend"><span class="trend-dot inc"></span>收入 <span class="trend-dot exp"></span>支出</div>
     </div>
-    ${insightBlock('ins-trend', '趋势小结', insights.trend)}
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>月底核对</h2><span class="section-sub">${rc.checks.every((c) => c.ok) ? '全部通过' : '有待处理项'}</span></div>
+    <div class="card check-card">${checkRows}</div>
+
+    <div class="card actual-card">
+      <div class="actual-head">
+        <span>账实核对（可选）</span>
+        <span class="hint-inline">填上银行/零钱通的实际余额，系统算差额</span>
+      </div>
+      <div class="actual-list">${actualInputs}</div>
+      <button class="btn outline small" id="save-actual">保存实际余额</button>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>消费小结</h2></div>
+    <div class="card insight-card">
+      <div class="insight-summary">${esc(insight.summary)}</div>
+      ${insight.advice.length ? `<div class="insight-advice">${insight.advice.map((a) => `<div class="insight-line">· ${esc(a)}</div>`).join('')}</div>` : ''}
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>导出</h2></div>
+    <div class="card export-card">
+      <button class="btn outline" id="export-month">导出本月汇总 CSV</button>
+      <button class="btn outline" id="export-all">导出全部明细 CSV</button>
+    </div>
   </section>`;
 }
 
-function insightBlock(id, title, insight) {
-  return `
-  <div class="insight-head collapsible" data-collapse="${id}">
-    <span class="insight-title">${esc(title)}</span><span class="chev">›</span>
-  </div>
-  <div class="collapsible-body" id="${id}" hidden>
-    <div class="card insight-card">
-      <div class="insight-summary">${esc(insight.summary)}</div>
-      ${insight.advice.length ? `<div class="insight-advice">${insight.advice.map((a) => `<div class="insight-advice-line">· ${esc(a)}</div>`).join('')}</div>` : ''}
-    </div>
-  </div>`;
-}
-
 export function bind(app) {
-  // 折叠小结
-  document.querySelectorAll('[data-collapse]').forEach((head) => {
-    head.addEventListener('click', () => {
-      const body = document.getElementById(head.dataset.collapse);
-      if (!body) return;
-      body.hidden = !body.hidden;
-      head.classList.toggle('open', !body.hidden);
-    });
-  });
-
   document.querySelectorAll('[data-month-dir]').forEach((b) => {
     b.addEventListener('click', () => {
-      const [y, mo] = state.month.split('-').map(Number);
-      const d = new Date(y, mo - 1 + Number(b.dataset.monthDir), 1);
-      state.month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const dir = Number(b.dataset.monthDir);
+      const next = dir < 0 ? models.prevMonthKey(state.month) : models.nextMonthKey(state.month);
+      if (models.monthKey(next) > models.monthKey(models.todayStr())) return;
+      state.month = next;
       rerender();
     });
   });
+
+  const saveActual = document.getElementById('save-actual');
+  if (saveActual) {
+    saveActual.addEventListener('click', async () => {
+      const map = {};
+      document.querySelectorAll('[data-actual]').forEach((i) => {
+        const v = i.value.trim();
+        map[i.dataset.actual] = v === '' ? null : models.round2(parseFloat(v));
+      });
+      try {
+        await saveActualBalances(state.month, map);
+        toast('实际余额已保存');
+        rerender();
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    });
+  }
+
+  const expMonth = document.getElementById('export-month');
+  if (expMonth) {
+    expMonth.addEventListener('click', () => {
+      download(`ledger_${state.month}_汇总.csv`, models.monthSummaryCsv(app.data, state.month));
+      toast('已导出本月汇总');
+    });
+  }
+  const expAll = document.getElementById('export-all');
+  if (expAll) {
+    expAll.addEventListener('click', () => {
+      download(`ledger_明细_${models.todayStr()}.csv`, models.transactionsCsv(app.data));
+      toast('已导出明细');
+    });
+  }
+}
+
+function download(filename, content) {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }

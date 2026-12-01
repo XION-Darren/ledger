@@ -3,7 +3,7 @@
  * 注意：不缓存/拦截 api.github.com（跨域数据请求）与 data/ 目录。
  */
 
-const CACHE = 'ledger-cache-v2';
+const CACHE = 'ledger-cache-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -15,9 +15,11 @@ const ASSETS = [
   './js/storage.js',
   './js/charts.js',
   './js/views/home.js',
+  './js/views/accounts.js',
   './js/views/entry.js',
+  './js/views/allocate.js',
+  './js/views/txlist.js',
   './js/views/reports.js',
-  './js/views/wishes.js',
   './js/views/settings.js',
   './assets/icon.svg',
   './assets/icon-192.png',

@@ -1,146 +1,118 @@
 /**
- * views/home.js — 首页：本月概览 + 最近记录
+ * views/home.js — 首页：本月总览 + 待分配提醒 + 账户余额 + 最近记录
  */
 
 import * as models from '../models.js';
 import { esc } from '../charts.js';
-import { go, deleteTransaction, toast, rerender, persist } from '../app.js';
+import { go, deleteTransaction, toast, rerender } from '../app.js';
+import { txRow, emptyHint } from './txlist.js';
+import { openAllocateModal } from './allocate.js';
 
 export function render(app) {
+  const data = app.data;
   const m = models.monthKey(models.todayStr());
-  const s = models.summarize(app.data.transactions, m);
-  const net = s.income - s.expense - s.deposit;
-
-  // 能力（本月可支配 = 当月实际收入汇总 − 月必要开销；月必要开销未设则按近 3 个月估算）
-  const settings = app.data.settings || {};
-  let essential = Number(settings.monthlyEssential) || 0;
-  if (!essential && app.data.transactions.length) {
-    essential = models.estimateEssential(app.data.transactions);
-  }
-  const income = s.income;
-  const affordable = Math.max(0, income - essential);
-  const abilityConfigured = !!essential;
-
-  const recent = [...app.data.transactions]
-    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+  const st = models.monthStats(data, m);
+  const pending = models.pendingList(data, m);
+  const pendingSum = models.round2(pending.reduce((s, t) => s + models.unallocatedOf(t), 0));
+  const allocPct = st.income > 0 ? Math.min(100, Math.round((st.allocated / st.income) * 100)) : 0;
+  const recent = (data.transactions || [])
+    .filter((t) => models.monthKey(t.date) === m)
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0))
     .slice(0, 10);
 
-  // 愿望进度（供 deposit 记录显示进度条）
-  const goalProgMap = new Map(
-    models.goalProgress(app.data.goals, app.data.transactions).map((g) => [g.id, g])
-  );
+  const accountRows = st.accounts.map((a) => {
+    const net = models.round2(a.inflow + a.funding - a.outflow);
+    const pct = a.budget > 0 ? Math.min(100, Math.round((a.outflow / a.budget) * 100)) : null;
+    return `
+    <button class="acct-row" data-account="${esc(a.id)}">
+      <span class="acct-ico" style="background:${esc(a.color)}1F">${esc(a.icon)}</span>
+      <span class="acct-info">
+        <span class="acct-name">${esc(a.name)}</span>
+        <span class="acct-bank">${esc(a.bank || '')}${pct !== null ? ` · 预算已用 ${pct}%` : ''}</span>
+      </span>
+      <span class="acct-num">
+        <b>${esc(models.fmtMoney(a.closing))}</b>
+        <span class="acct-flow ${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : '−'}${esc(models.fmtNum(Math.abs(net)))} 本月</span>
+      </span>
+    </button>`;
+  }).join('');
 
-  const list = recent.length
-    ? recent.map((t) => {
-        const label = models.accountLabel(t.type, t.account);
-        const icon = t.type === 'income'
-          ? (models.INCOME_ACCOUNTS[t.account] || {}).icon
-          : (models.ACCOUNTS[t.account] || {}).icon;
-        const sign = t.type === 'expense' ? '-' : '+';
-        const color = t.type === 'income' ? '#30D158' : t.type === 'deposit' ? '#AF52DE' : '#1C1C1E';
-        const wishName = t.type === 'deposit' && t.goalId ? (goalProgMap.get(t.goalId) || {}).name : '';
-        const noteText = t.note || wishName || label;
-        let progressHtml = '';
-        if (t.type === 'deposit' && t.goalId) {
-          const g = goalProgMap.get(t.goalId);
-          if (g && g.target > 0) {
-            const pct = Math.min(100, (g.saved / g.target) * 100);
-            progressHtml = `
-            <div class="tx-wish-progress">
-              <div class="progress-track"><div class="progress-fill" style="width:${pct.toFixed(1)}%"></div></div>
-              <div class="tx-wish-meta">${esc(g.name)} · ${esc(models.fmtMoney(g.saved))} / ${esc(models.fmtMoney(g.target))} · ${pct.toFixed(0)}%</div>
-            </div>`;
-          }
-        }
-        return `
-        <div class="tx-row-wrap">
-          <div class="tx-row" data-id="${esc(t.id)}">
-            <div class="tx-icon">${icon || '📌'}</div>
-            <div class="tx-main">
-              <div class="tx-note">${esc(noteText)}</div>
-              <div class="tx-sub">${esc(label)} · ${esc(t.date)}${t.payMethod ? ' · ' + esc(t.payMethod) : ''}</div>
-            </div>
-            <div class="tx-amount" style="color:${color}">${sign}${esc(models.fmtMoney(t.amount).replace('¥', ''))}</div>
-            <button class="tx-del" data-del="${esc(t.id)}" aria-label="删除">✕</button>
-          </div>
-          ${progressHtml}
-        </div>`;
-      }).join('')
-    : `<div class="empty-hint">还没有记录，点下方「记一笔」开始吧</div>`;
+  const pendingCard = pending.length
+    ? `
+    <section class="card pending-card">
+      <div class="pending-head">
+        <div>
+          <div class="pending-label">待分配收入</div>
+          <div class="pending-amount">${esc(models.fmtMoney(pendingSum))}</div>
+        </div>
+        <span class="pending-tip">未进账户</span>
+      </div>
+      <div class="pending-list">
+        ${pending.map((t) => `
+          <button class="pending-item" data-alloc-tx="${esc(t.id)}">
+            <span class="pi-main">${esc(t.date.slice(5))} · ${esc(models.sourceName(data, t.source))}${t.note ? ' · ' + esc(t.note) : ''}</span>
+            <span class="pi-amount">${esc(models.fmtMoney(t.amount))}</span>
+            <span class="pi-go">分配 ›</span>
+          </button>`).join('')}
+      </div>
+    </section>`
+    : '';
 
-  const diff = s.income - s.expense;
-  const diffCls = diff >= 0 ? 'positive' : 'negative';
+  const listHtml = recent.length ? recent.map((t) => txRow(data, t, { del: true })).join('') : emptyHint('本月还没有记录，点下面「记一笔」开始');
 
   return `
-  <section class="card hero">
-    <div class="hero-label">本月结余</div>
-    <div class="hero-net">${esc(models.fmtMoney(net))}</div>
-    <div class="hero-row">
-      <div><span class="hero-dot in"></span>收入 <b>${esc(models.fmtMoney(s.income))}</b></div>
-      <div><span class="hero-dot out"></span>支出 <b>${esc(models.fmtMoney(s.expense))}</b></div>
-      <div class="${diffCls}">愿望基金 <b>${esc(models.fmtMoney(s.deposit))}</b></div>
+  <section class="hero">
+    <div class="hero-top">
+      <span class="hero-label">${esc(models.monthLabel(m))} · 本月结余</span>
+      <button class="hero-more" data-goto="reports">统计 ›</button>
+    </div>
+    <div class="hero-net ${st.net < 0 ? 'neg' : ''}">${esc(models.fmtMoney(st.net))}</div>
+    <div class="hero-stats">
+      <div><span class="hs-label">收入</span><b>${esc(models.fmtMoney(st.income))}</b></div>
+      <div><span class="hs-label">支出</span><b>${esc(models.fmtMoney(st.expense))}</b></div>
+      <div><span class="hs-label">结余率</span><b>${st.income > 0 ? st.savingRate + '%' : '—'}</b></div>
+    </div>
+    <div class="hero-alloc">
+      <div class="alloc-bar"><div class="alloc-bar-fill" style="width:${allocPct}%"></div></div>
+      <div class="alloc-bar-meta">
+        <span>收入分配 ${esc(models.fmtMoney(st.allocated))}</span>
+        <span>${st.unallocated > 0.005 ? `待分配 ${esc(models.fmtMoney(st.unallocated))}` : '已全部分配'}</span>
+      </div>
     </div>
   </section>
 
-  <section class="card ability-card">
-    <div class="ability-head">
-      <div>
-        <div class="ability-label">本月可支配</div>
-        <div class="ability-amount">${esc(models.fmtMoney(affordable))}</div>
-      </div>
-      <button class="link-btn" data-toggle-ability>${abilityConfigured ? '调整 ›' : '设置 ›'}</button>
-    </div>
-    <div class="ability-meta">本月收入 ${esc(models.fmtMoney(income))}${essential ? ` · 必要开销 ${esc(models.fmtMoney(essential))}` : ''}</div>
-    <div class="ability-form" id="ability-form" hidden>
-      <div class="form-row"><label>月必要开销（元）</label><input type="number" id="set-essential" min="0" step="100" value="${essential || ''}" placeholder="留空则按近 3 个月自动估算"></div>
-      <button class="btn primary small" id="save-ability">保存</button>
+  ${pendingCard}
+
+  <section class="section">
+    <div class="section-head"><h2>账户余额</h2><button class="link-btn" data-goto="accounts">账户明细 ›</button></div>
+    <div class="card acct-list">
+      ${accountRows}
+      <div class="asset-line"><span>总资产（含待分配）</span><b>${esc(models.fmtMoney(st.totalAssets))}</b></div>
     </div>
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>最近记录</h2><button class="link-btn" data-goto="reports">全部报表 ›</button></div>
-    <div class="card list-card">${list}</div>
-  </section>
-
-  <button class="fab" data-goto="entry" aria-label="记一笔">
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-  </button>`;
+    <div class="section-head"><h2>本月记录</h2><span class="section-sub">${recent.length ? recent.length + ' 条' : ''}</span></div>
+    <div class="card list-card">${listHtml}</div>
+  </section>`;
 }
 
-export function bind(app) {
+export function bind() {
   document.querySelectorAll('[data-goto]').forEach((b) => {
     b.addEventListener('click', () => go(b.dataset.goto));
   });
-  const toggleAbility = document.querySelector('[data-toggle-ability]');
-  if (toggleAbility) {
-    toggleAbility.addEventListener('click', () => {
-      const form = document.getElementById('ability-form');
-      if (form) form.hidden = !form.hidden;
-    });
-  }
-  const saveAbility = document.getElementById('save-ability');
-  if (saveAbility) {
-    saveAbility.addEventListener('click', async () => {
-      const essentialRaw = document.getElementById('set-essential').value;
-      const essentialVal = essentialRaw === '' ? null : parseFloat(essentialRaw) || 0;
-      try {
-        await persist((d) => {
-          d.settings = { ...(d.settings || {}), monthlyEssential: essentialVal };
-        });
-        toast('已保存');
-        rerender();
-      } catch (e) {
-        toast(e.message, 'err');
-      }
-    });
-  }
+  document.querySelectorAll('[data-account]').forEach((b) => {
+    b.addEventListener('click', () => go(`account/${b.dataset.account}`));
+  });
+  document.querySelectorAll('[data-alloc-tx]').forEach((b) => {
+    b.addEventListener('click', () => openAllocateModal(b.dataset.allocTx));
+  });
   document.querySelectorAll('[data-del]').forEach((b) => {
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const id = b.dataset.del;
       if (!confirm('删除这条记录？')) return;
       try {
-        await deleteTransaction(id);
+        await deleteTransaction(b.dataset.del);
         toast('已删除');
         rerender();
       } catch (err) {

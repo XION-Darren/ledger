@@ -47,14 +47,15 @@ export function donut(items, { size = 180, thickness = 26, centerLabel = '', cen
 }
 
 /** 双色柱状图：months = [{label, income, expense}] */
-export function bars(months, { height = 180 } = {}) {
+export function bars(months, { height = 190 } = {}) {
   const max = Math.max(1, ...months.flatMap((m) => [Number(m.income) || 0, Number(m.expense) || 0]));
-  const pad = 26;
-  const inner = height - 36;
-  const groupW = 44;
-  const barW = 16;
-  const totalW = Math.max(months.length * groupW, 220);
-  const yZero = pad + inner;
+  const padTop = 14;
+  const padBottom = 30;
+  const inner = height - padTop - padBottom;
+  const groupW = 48;
+  const barW = 17;
+  const totalW = Math.max(months.length * groupW, 240);
+  const yZero = height - padBottom;
 
   const cols = months
     .map((m, i) => {
@@ -65,13 +66,13 @@ export function bars(months, { height = 180 } = {}) {
         <g>
           <rect x="${x}" y="${(yZero - hInc).toFixed(1)}" width="${barW}" height="${hInc.toFixed(1)}" rx="4" fill="#30D158"/>
           <rect x="${x + barW + 6}" y="${(yZero - hExp).toFixed(1)}" width="${barW}" height="${hExp.toFixed(1)}" rx="4" fill="#FF9500"/>
-          <text x="${x + barW + 3}" y="${yZero + 18}" text-anchor="middle" class="chart-axis">${esc(m.label)}</text>
+          <text x="${x + barW + 3}" y="${yZero + 17}" text-anchor="middle" class="chart-axis">${esc(m.label)}</text>
         </g>`;
     })
     .join('');
 
   return `
-  <svg viewBox="0 0 ${Math.max(totalW, 280)} ${height}" role="img" aria-label="收支趋势">
+  <svg viewBox="0 0 ${totalW} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="收支趋势">
     <line x1="0" y1="${yZero}" x2="${totalW}" y2="${yZero}" stroke="rgba(0,0,0,0.1)"/>
     ${cols}
   </svg>`;

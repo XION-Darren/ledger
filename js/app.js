@@ -1,21 +1,24 @@
 /**
  * app.js — 应用入口：状态管理、hash 路由、导航、数据持久化
+ *
+ * 路由：#/home  #/accounts  #/account/:id  #/entry  #/reports  #/settings
  */
 
 import { storage } from './storage.js';
 import * as models from './models.js';
 import { esc } from './charts.js';
 import * as homeView from './views/home.js';
+import * as accountsView from './views/accounts.js';
 import * as entryView from './views/entry.js';
 import * as reportsView from './views/reports.js';
-import * as wishesView from './views/wishes.js';
 import * as settingsView from './views/settings.js';
 
 const ROUTES = {
   home: { title: '流水账', view: homeView },
+  accounts: { title: '账户', view: accountsView },
+  account: { title: '账户明细', view: accountsView, nav: 'accounts' },
   entry: { title: '记一笔', view: entryView },
-  reports: { title: '报表', view: reportsView },
-  wishes: { title: '愿望', view: wishesView },
+  reports: { title: '统计', view: reportsView },
   settings: { title: '设置', view: settingsView },
 };
 
@@ -25,6 +28,7 @@ export const app = {
   pending: false,    // 是否有未推送的本地修改
   connected: false,  // 是否已配置 GitHub
   current: 'home',
+  param: null,       // 路由参数（如 account/life 里的 life）
   _toastTimer: null,
 };
 
@@ -41,8 +45,8 @@ export async function persist(updateFn) {
 }
 
 export function addTransaction(raw) {
-  const t = models.normalizeTransaction(raw);
-  const errs = models.validateTransaction(t);
+  const t = models.normalizeTransaction(raw, app.data);
+  const errs = models.validateTransaction(t, app.data);
   if (errs.length) throw new Error(errs.join('；'));
   return persist((d) => d.transactions.push(t)).then(() => t);
 }
@@ -61,25 +65,31 @@ export function deleteTransaction(id) {
   });
 }
 
-export function addGoal(raw) {
-  const g = {
-    id: models.uid('g'),
-    name: String(raw.name || '').trim().slice(0, 60),
-    target: Math.round((Number(raw.target) || 0) * 100) / 100,
-    deadline: raw.deadline,
-    createdAt: Date.now(),
-  };
-  if (!g.name) throw new Error('请填写愿望名称');
-  if (!(g.target > 0)) throw new Error('请填写目标金额');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(g.deadline || '')) throw new Error('请选择目标日期');
-  return persist((d) => d.goals.push(g)).then(() => g);
+/** 给一笔收入重新分配 */
+export function allocateIncome(id, allocations) {
+  const list = models.normalizeAllocations(allocations);
+  const total = models.allocTotal(list);
+  const tx = app.data.transactions.find((t) => t.id === id);
+  if (!tx) throw new Error('记录不存在');
+  if (total > models.round2(tx.amount) + 0.005) throw new Error('分配总额不能超过收入金额');
+  return updateTransaction(id, { allocations: list });
 }
 
-export function deleteGoal(id) {
-  return persist((d) => {
-    d.goals = d.goals.filter((g) => g.id !== id);
-    // 不删除该愿望的存入记录：资金保留在愿望基金，跨期累计
-  });
+/** 保存某月实际余额（账实核对） */
+export function saveActualBalances(month, map) {
+  return persist((d) => models.setActualBalances(d, month, map));
+}
+
+export function saveAccounts(list) {
+  return persist((d) => { d.accounts = list; });
+}
+
+export function saveSources(list) {
+  return persist((d) => { d.incomeSources = list; });
+}
+
+export function savePayMethods(list) {
+  return persist((d) => { d.payMethods = list; });
 }
 
 /* ---------------- 界面基础 ---------------- */
@@ -131,11 +141,20 @@ export function el(html) {
 
 /* ---------------- 路由与渲染 ---------------- */
 
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, '').split('?')[0];
+  const segs = raw.split('/').filter(Boolean);
+  const route = segs[0] || 'home';
+  return { route: ROUTES[route] ? route : 'home', param: segs[1] || null };
+}
+
 function render() {
-  const route = (location.hash.replace(/^#\/?/, '') || 'home').split('?')[0];
-  app.current = ROUTES[route] ? route : 'home';
-  const def = ROUTES[app.current];
-  document.getElementById('page-title').textContent = def.title;
+  const { route, param } = parseHash();
+  app.current = route;
+  app.param = param;
+  const def = ROUTES[route];
+  const title = typeof def.title === 'function' ? def.title(app) : def.title;
+  document.getElementById('page-title').textContent = title;
   const main = document.getElementById('main');
   try {
     main.innerHTML = def.view.render(app);
@@ -144,8 +163,9 @@ function render() {
     console.error(e);
     main.innerHTML = `<div class="card error-card">渲染出错：${esc(e.message)}</div>`;
   }
+  const navKey = def.nav || route;
   document.querySelectorAll('.tab-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.route === app.current);
+    b.classList.toggle('active', b.dataset.route === navKey);
   });
   window.scrollTo(0, 0);
   updateSyncBadge();
@@ -163,7 +183,7 @@ export async function boot() {
     try {
       const r = await storage.sync();
       if (r.data) {
-        app.data = r.data;
+        app.data = models.migrateLedger(r.data);
         app.sha = r.sha;
         app.pending = false;
       }
@@ -173,7 +193,7 @@ export async function boot() {
     }
   }
   if (!app.data) {
-    app.data = storage.loadLocal() || models.emptyLedger();
+    app.data = models.migrateLedger(storage.loadLocal()) || models.emptyLedger();
     if (app.connected) app.pending = true; // 本地有数据未同步
   }
   window.addEventListener('hashchange', render);
