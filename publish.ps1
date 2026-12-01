@@ -22,7 +22,13 @@ $headers = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+
 
 function GH($Method, $Path, $Body = $null) {
   $p = @{ Uri = "$api$Path"; Method = $Method; Headers = $headers; UseBasicParsing = $true }
-  if ($Body) { $p.Body = ($Body | ConvertTo-Json -Depth 10); $p.ContentType = "application/json" }
+  if ($Body) {
+    # 必须显式转 UTF-8 字节：PowerShell 5.1 默认按系统 ANSI(GBK) 编码 Body，
+    # 会让中文文件名（如「版本说明.txt」）和中文 commit message 变成乱码
+    $json = $Body | ConvertTo-Json -Depth 10
+    $p.Body = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $p.ContentType = "application/json; charset=utf-8"
+  }
   try { return Invoke-RestMethod @p }
   catch {
     $status = [int]$_.Exception.Response.StatusCode
