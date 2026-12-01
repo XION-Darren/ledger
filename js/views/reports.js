@@ -4,9 +4,8 @@
 
 import * as models from '../models.js';
 import { donut, bars, esc } from '../charts.js';
-import { app, rerender, toast, saveActualBalances } from '../app.js';
-
-const state = { month: models.monthKey(models.todayStr()) };
+import { app, rerender, toast, saveActualBalances, setMonth } from '../app.js';
+import { openMonthPicker } from './home.js';
 
 function legendRows(items, total, emptyText) {
   if (!items.length) return `<div class="empty-hint">${esc(emptyText)}</div>`;
@@ -21,7 +20,7 @@ function legendRows(items, total, emptyText) {
 
 export function render(app) {
   const data = app.data;
-  const m = state.month;
+  const m = app.month;
   const st = models.monthStats(data, m);
   const rc = models.reconcile(data, m);
 
@@ -96,7 +95,7 @@ export function render(app) {
   return `
   <div class="month-nav">
     <button class="icon-btn" data-month-dir="-1" aria-label="上一月">‹</button>
-    <div class="month-title">${esc(models.monthLabel(m))}</div>
+    <button class="month-title" data-month-pick>${esc(models.monthLabel(m))}</button>
     <button class="icon-btn" data-month-dir="1" aria-label="下一月" ${isCurrent ? 'disabled' : ''}>›</button>
   </div>
 
@@ -110,6 +109,7 @@ export function render(app) {
       <span>已分配 ${esc(models.fmtMoney(st.allocated))}</span>
       <span>待分配 ${esc(models.fmtMoney(st.unallocated))}</span>
       <span>注资 ${esc(models.fmtMoney(st.funding))}</span>
+      ${st.adjust ? `<span>校准 ${esc(models.fmtMoney(st.adjust))}</span>` : ''}
       <span>结余率 ${st.income > 0 ? st.savingRate + '%' : '—'}</span>
     </div>
   </section>
@@ -175,13 +175,13 @@ export function render(app) {
 }
 
 export function bind(app) {
+  document.querySelectorAll('[data-month-pick]').forEach((b) => {
+    b.addEventListener('click', openMonthPicker);
+  });
   document.querySelectorAll('[data-month-dir]').forEach((b) => {
     b.addEventListener('click', () => {
       const dir = Number(b.dataset.monthDir);
-      const next = dir < 0 ? models.prevMonthKey(state.month) : models.nextMonthKey(state.month);
-      if (models.monthKey(next) > models.monthKey(models.todayStr())) return;
-      state.month = next;
-      rerender();
+      setMonth(dir < 0 ? models.prevMonthKey(app.month) : models.nextMonthKey(app.month));
     });
   });
 
@@ -194,7 +194,7 @@ export function bind(app) {
         map[i.dataset.actual] = v === '' ? null : models.round2(parseFloat(v));
       });
       try {
-        await saveActualBalances(state.month, map);
+        await saveActualBalances(app.month, map);
         toast('实际余额已保存');
         rerender();
       } catch (e) {
@@ -206,7 +206,7 @@ export function bind(app) {
   const expMonth = document.getElementById('export-month');
   if (expMonth) {
     expMonth.addEventListener('click', () => {
-      download(`ledger_${state.month}_汇总.csv`, models.monthSummaryCsv(app.data, state.month));
+      download(`ledger_${app.month}_汇总.csv`, models.monthSummaryCsv(app.data, app.month));
       toast('已导出本月汇总');
     });
   }

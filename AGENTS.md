@@ -59,7 +59,7 @@
 ```js
 data = {
   version: 2,
-  accounts: [{ id, name, bank, icon, color, budget, openingBalance, desc, tags }],
+  accounts: [{ id, name, bank, icon, color, budget, openingBalance, priority, desc, tags }],
   incomeSources: [{ id, name, icon, color }],
   payMethods: ['微信', '支付宝', ...],
   transactions: [
@@ -69,10 +69,12 @@ data = {
     { id, type:'expense', date, amount, accountId, note, payMethod },
     // 注资：只进账户不进收入（旧版愿望存入迁移、利息/现金补录）
     { id, type:'funding', date, amount, note, allocations:[{accountId, amount}] },
+    // 余额校准：amount 带符号，只调该账户余额，不进收支统计
+    { id, type:'adjust', date, amount, accountId, note },
   ],
   balances: { '2026-12': { life: 1234.5 } },  // 月底实填实际余额，做账实核对
   goals: [],                                   // 旧版愿望目标，保留不展示（防数据丢失）
-  settings: {},
+  settings: { tagSeed: 'v2.1' },               // tagSeed：默认快捷标签补一次就记下，之后不覆盖用户改动
   meta: { createdAt, updatedAt, nextId }
 }
 ```
@@ -85,17 +87,23 @@ data = {
 
 ## 功能模块
 
-1. **首页**：本月结余 / 收入 / 支出 / 结余率 + 收入分配进度条 + 待分配提醒（可点开直接分配）+ 各账户余额 + 本月记录
-2. **账户**（`#/accounts`）：总资产、5 个账户卡（余额 / 预算进度 / 本月进出）；点进 `#/account/:id` 看明细（本月/全部）、从本账户支出、补记流入
-3. **记一笔**（`#/entry`）：支出/收入切换；支出选账户 + 金额键盘 + 常用备注词 + 支付方式 + 日期；收入选来源 + 金额 + 分配编辑器（按预算填充 / 剩余→理财）
-4. **统计**（`#/reports`）：月份切换、月度总览、收入构成环形、支出构成环形、各账户汇总（期初/进/出/期末）、近 6 月趋势、消费小结、CSV 导出
+1. **首页**：左上角月份按钮可点开月份选择器（最近 24 个月 + 有记录的月份），切换后结余/账户余额/记录全部跟着变；本月结余 / 收入 / 支出 / 结余率 + 收入分配进度条 + 待分配提醒（可点开直接分配）+ 各账户余额 + 当月记录
+2. **账户**（`#/accounts`）：月份导航、总资产、5 个账户卡（余额 / 预算进度 / 当月进出）；点进 `#/account/:id` 看明细（当月/全部）、**点顶部余额可核对校准**、从本账户支出、补记流入
+3. **记一笔**（`#/entry`）：支出/收入切换；支出选账户 + 金额键盘 + 常用备注词（差旅含自驾/油费/过路费）+ 支付方式 + 日期；收入选来源 + 金额 + 分配编辑器（按预算填充 / 剩余→理财）
+4. **统计**（`#/reports`）：月份导航（与首页共用同一状态）、月度总览、收入构成环形、支出构成环形、各账户汇总（期初/进/出/期末/校准）、近 6 月趋势（**带 Y 轴金额刻度**）、消费小结、CSV 导出
 5. **月底核对**（统计页下半部分）：
    - ① 收入总额 = 各账户分配总额（有未分配会亮灯）
-   - ② 期初 + 本月分配 − 本月支出 = 期末（逐账户校验）
+   - ② 期初 + 本月分配 + 校准 − 本月支出 = 期末（逐账户校验）
    - ③ 支出分类汇总 = 各账户扣减
    - ④ 总收入 − 总支出 = 本月结余
    - ⑤ 账实核对：填银行/零钱通实际余额，自动算差额
-6. **设置**：账户管理、收入分类、支付方式、GitHub 同步（双数据仓库）、JSON 备份导入导出
+6. **设置**：账户管理、收入分类、支付方式、GitHub 同步（双数据仓库）、JSON 备份导入导出、**清空所有记录**（危险区，两次确认）
+
+### 余额校准（adjust）
+每月 1 号拿银行 App 的实际余额来对一次：账户明细页点顶部余额 → 填实际金额 → 系统按差额补一条 `adjust` 记录（可正可负），账面即与实际一致，下月期初自然正确。
+- 只影响该账户余额，不计入收入/支出统计
+- 记录可删除，删掉即回滚到校准前
+- 同一次操作会把实际值写进 `balances[月]`，报表的账实核对差额直接归零
 
 ## 双数据仓库（给两个人用）
 
@@ -137,12 +145,13 @@ powershell -ExecutionPolicy Bypass -File "publish.ps1" -Version v2.0 -Message "�
 - `js/models.js` 纯逻辑（可单测）：账户/分配/月度核算/核对/迁移/CSV
 - `js/storage.js` GitHub 同步层；`js/views/` 视图层；`js/views/txlist.js` 交易行共用渲染；`js/views/allocate.js` 分配弹窗
 - 路由：`#/home` `#/accounts` `#/account/:id` `#/entry` `#/reports` `#/settings`
+- 查看月份是全局状态 `app.month`（首页 / 账户 / 统计三处共用，`setMonth()` 切换），不是各视图私有 state
 - 数据文件读写走 GitHub contents API（UTF-8 解码），409/422 冲突自动重试
-- 本地预览：`node tools/serve.mjs . 8080`；测试：`node tests/run-tests.js`（41 条）
+- 本地预览：`node tools/serve.mjs . 8080`；测试：`node tests/run-tests.js`（48 条）
 - 图标：`assets/icon.svg` 源文件，`tools/make-icons.ps1` 生成 PNG
 
 ## 当前版本状态
 
-- 最新已归档：v1.0（旧结构）
-- 当前代码：schema v2 大改（账户=资金容器 + 收入分配 + 月底核对），**尚未发布**
-- 发布时归档为 `v2.0`
+- 最新已归档：v2.1（月份切换 / 余额校准 / 趋势图纵轴 / 清空数据 / 修复收入行无法删除）
+- 上一版本：v2.0（账户=资金容器 + 收入分配 + 月底核对）
+- 历史：v1.0（消费分类旧结构）

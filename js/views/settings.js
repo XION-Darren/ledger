@@ -5,7 +5,7 @@
 import { storage } from '../storage.js';
 import * as models from '../models.js';
 import { esc } from '../charts.js';
-import { toast, rerender, app, updateSyncBadge, saveAccounts, saveSources, savePayMethods } from '../app.js';
+import { toast, rerender, app, updateSyncBadge, saveAccounts, saveSources, savePayMethods, clearTransactions } from '../app.js';
 
 export function render() {
   const data = app.data;
@@ -123,6 +123,11 @@ export function render() {
           <input type="file" id="import-file" accept=".json,application/json" hidden>
         </div>
         <div class="hint">导出完整账本（账户、收入、支出、分配、实际余额），可随时导入恢复。</div>
+        <div class="danger-zone">
+          <div class="dz-title">清空数据</div>
+          <div class="dz-desc">删除所有收入、支出、注资、校准记录，账户配置与预算保留，所有账户余额归零。已连接 GitHub 时会同步覆盖云端，<b>无法撤销</b>。</div>
+          <button class="btn danger" id="btn-wipe">清空所有记录</button>
+        </div>
       </div>
     </div>
   </section>
@@ -133,7 +138,7 @@ export function render() {
     </div>
     <div class="collapsible-body" id="sec-about" hidden>
       <div class="card form-card about">
-        <div class="about-line">流水账 Ledger v2.0 · 纯静态 PWA · 零依赖</div>
+        <div class="about-line">流水账 Ledger v2.1 · 纯静态 PWA · 零依赖</div>
         <div class="about-line">5 个资金账户：生活 / 差旅 / 固支 / 愿望 / 理财</div>
         <div class="about-line">数据文件：<code>data/ledger.json</code>（数据仓库内，建议私有）</div>
         <div class="about-line"><button class="link-btn" id="btn-reset-local">清除本机缓存数据</button></div>
@@ -378,6 +383,24 @@ export function bind() {
       if (!confirm('清除本机缓存？远端数据不受影响。')) return;
       storage.clearLocal();
       toast('本机缓存已清除');
+    });
+  }
+
+  /* 清空所有记录（危险操作，两次确认） */
+  const btnWipe = document.getElementById('btn-wipe');
+  if (btnWipe) {
+    btnWipe.addEventListener('click', async () => {
+      const n = (app.data.transactions || []).length;
+      if (!n) return toast('本来就没有记录', 'err');
+      if (!confirm(`确定清空全部 ${n} 条记录？账户配置保留，所有余额归零。`)) return;
+      if (!confirm('再确认一次：清空后无法撤销，云端也会同步覆盖。')) return;
+      try {
+        await clearTransactions();
+        toast('已清空，账户配置保留');
+        rerender();
+      } catch (e) {
+        toast(e.message, 'err');
+      }
     });
   }
 }

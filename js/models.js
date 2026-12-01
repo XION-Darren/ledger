@@ -8,9 +8,14 @@
  *   income  收入：source(收入分类) + allocations[{accountId, amount}]
  *   expense 支出：accountId(从哪个账户扣) + payMethod
  *   funding 注资：只做分配不进收入（用于旧版「存入愿望」迁移、账户余额调整）
+ *   adjust  余额校准：amount 可正可负，只调账户余额，不计入收入/支出统计
+ *           （每月初拿银行 App 实际余额对账，差额记一条，账面即与实际一致）
  */
 
 export const SCHEMA_VERSION = 2;
+
+/** 默认标签种子版本：改默认快捷标签时同步改这里，老账本会自动补齐一次 */
+const TAG_SEED = 'v2.1';
 
 /** 默认账户：资金容器（不是消费分类），每个账户对应一张真实的卡/零钱通
  *  priority：收入不够填满所有预算时，按这个顺序优先分配（数字小的先拿钱）
@@ -24,7 +29,7 @@ export const DEFAULT_ACCOUNTS = [
   {
     id: 'travel', name: '差旅账户', bank: '南京银行', icon: '🚄', color: '#007AFF',
     budget: 3000, openingBalance: 0, priority: 3, desc: '每月出差的吃喝住行',
-    tags: ['高铁', '住宿', '出差餐', '打车', '机酒'],
+    tags: ['高铁', '住宿', '出差餐', '打车', '机酒', '自驾', '油费', '过路费'],
   },
   {
     id: 'fixed', name: '固支账户', bank: '邮储银行', icon: '🏠', color: '#FF9500',
@@ -184,8 +189,19 @@ export function ensureData(raw) {
     openingBalance: round2(a.openingBalance),
     priority: Number.isFinite(Number(a.priority)) ? Number(a.priority) : 99,
     desc: a.desc || '',
-    tags: Array.isArray(a.tags) ? a.tags : [],
+    tags: Array.isArray(a.tags) ? [...a.tags] : [],
   }));
+  // 默认快捷标签补齐（v2.1：差旅加了自驾/油费/过路费）。只在首次升级时补一次，
+  // 之后用户自己增删标签不会被覆盖。
+  if (data.settings.tagSeed !== TAG_SEED) {
+    data.accounts = data.accounts.map((a) => {
+      const def = DEFAULT_ACCOUNTS.find((d) => d.id === a.id);
+      if (!def) return a;
+      const missing = def.tags.filter((t) => !a.tags.includes(t));
+      return missing.length ? { ...a, tags: [...a.tags, ...missing] } : a;
+    });
+    data.settings.tagSeed = TAG_SEED;
+  }
   return data;
 }
 
@@ -365,6 +381,14 @@ export function normalizeTransaction(raw, data) {
     createdAt: raw.createdAt || Date.now(),
     updatedAt: Date.now(),
   };
+  if (raw.type === 'adjust') {
+    // 余额校准：amount 带符号（正=账面少了补上，负=账面多了扣掉），只影响该账户余额
+    t.accountId = raw.accountId;
+    t.source = undefined;
+    t.allocations = undefined;
+    t.payMethod = '';
+    return t;
+  }
   if (raw.type === 'expense') {
     t.accountId = raw.accountId;
     t.source = undefined;
@@ -382,7 +406,12 @@ export function validateTransaction(t, data) {
   const errs = [];
   if (!t || typeof t !== 'object') return ['交易对象无效'];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date || '')) errs.push('日期格式应为 YYYY-MM-DD');
-  if (!['income', 'expense', 'funding'].includes(t.type)) errs.push('类型无效');
+  if (!['income', 'expense', 'funding', 'adjust'].includes(t.type)) errs.push('类型无效');
+  if (t.type === 'adjust') {
+    if (!accountMap(data)[t.accountId]) errs.push('请选择账户');
+    if (!Number.isFinite(Number(t.amount)) || Math.abs(Number(t.amount)) < 0.005) errs.push('校准差额为 0，无需记录');
+    return errs;
+  }
   if (!Number.isFinite(Number(t.amount)) || Number(t.amount) <= 0) errs.push('金额须为正数');
 
   if (t.type === 'expense') {
@@ -419,15 +448,17 @@ export function monthStats(data, month) {
   const inflow = {};
   const outflow = {};
   const fund = {};
+  const adj = {};
   for (const a of accs) {
     opening[a.id] = round2(a.openingBalance);
     inflow[a.id] = 0;
     outflow[a.id] = 0;
     fund[a.id] = 0;
+    adj[a.id] = 0;
   }
 
   const st = {
-    month: m, income: 0, allocated: 0, unallocated: 0, expense: 0, funding: 0,
+    month: m, income: 0, allocated: 0, unallocated: 0, expense: 0, funding: 0, adjust: 0,
     net: 0, savingRate: 0, bySource: {}, byAccount: {}, accounts: [], pending: [],
   };
 
@@ -447,6 +478,17 @@ export function monthStats(data, month) {
         st.expense = round2(st.expense + amt);
         st.byAccount[id] = round2((st.byAccount[id] || 0) + amt);
       }
+      continue;
+    }
+
+    // 余额校准：只调账户余额，不进收入/支出统计
+    if (tx.type === 'adjust') {
+      const id = tx.accountId;
+      if (id in adj) {
+        if (before) opening[id] += amt;
+        else adj[id] += amt;
+      }
+      if (!before) st.adjust = round2(st.adjust + amt);
       continue;
     }
 
@@ -478,11 +520,12 @@ export function monthStats(data, month) {
     const inf = round2(inflow[a.id]);
     const fnd = round2(fund[a.id]);
     const out = round2(outflow[a.id]);
+    const ad = round2(adj[a.id]);
     return {
       id: a.id, name: a.name, bank: a.bank, icon: a.icon, color: a.color,
       budget: round2(a.budget), desc: a.desc || '',
-      opening: op, inflow: inf, funding: fnd, outflow: out,
-      closing: round2(op + inf + fnd - out),
+      opening: op, inflow: inf, funding: fnd, outflow: out, adjust: ad,
+      closing: round2(op + inf + fnd + ad - out),
     };
   });
 
@@ -500,6 +543,25 @@ export function allMonths(data) {
     if (mk) set.add(mk);
   }
   return [...set].sort();
+}
+
+/**
+ * 月份选择器用的候选月：有记录的月份 + 最近 back 个月，降序（最新的在前）。
+ * 未来的月份不出现。
+ */
+export function monthOptions(data, { back = 24 } = {}) {
+  const cur = monthKey(todayStr());
+  const set = new Set();
+  for (const t of (data && data.transactions) || []) {
+    const mk = monthKey(t.date);
+    if (mk && mk <= cur) set.add(mk);
+  }
+  let k = cur;
+  for (let i = 0; i < back; i++) {
+    set.add(k);
+    k = prevMonthKey(k);
+  }
+  return [...set].sort().reverse();
 }
 
 /* ---------------- 月底核对 ---------------- */
@@ -523,7 +585,7 @@ export function reconcile(data, month) {
   const sumIn = round2(rows.reduce((s, r) => s + r.inflow, 0));
   const sumOut = round2(rows.reduce((s, r) => s + r.outflow, 0));
   const balanceOk = rows.every(
-    (r) => Math.abs(round2(r.opening + r.inflow + r.funding - r.outflow) - r.closing) < 0.01
+    (r) => Math.abs(round2(r.opening + r.inflow + r.funding + (r.adjust || 0) - r.outflow) - r.closing) < 0.01
   );
   const filled = rows.filter((r) => r.diff !== null);
   const actualOk = filled.length > 0 && filled.every((r) => Math.abs(r.diff) < 0.01);
@@ -646,6 +708,9 @@ export function transactionsCsv(data) {
       if (t.type === 'expense') {
         return [t.date, '支出', accountName(data, t.accountId), `-${round2(t.amount)}`, t.note, t.payMethod, ''];
       }
+      if (t.type === 'adjust') {
+        return [t.date, '余额校准', accountName(data, t.accountId), String(round2(t.amount)), t.note, '', ''];
+      }
       const detail = (t.allocations || [])
         .map((a) => `${accountName(data, a.accountId)} ${round2(a.amount)}`)
         .join(' / ');
@@ -675,6 +740,7 @@ export function monthSummaryCsv(data, month) {
   rows.push(['已分配', String(rc.stats.allocated)]);
   rows.push(['待分配', String(rc.stats.unallocated)]);
   rows.push(['本月支出', String(rc.stats.expense)]);
+  rows.push(['本月校准', String(rc.stats.adjust || 0)]);
   rows.push(['本月结余', String(rc.stats.net)]);
   return toCsv(rows);
 }

@@ -4,13 +4,15 @@
 
 import * as models from '../models.js';
 import { esc } from '../charts.js';
-import { go, deleteTransaction, toast, rerender } from '../app.js';
+import { app, go, deleteTransaction, toast, rerender, setMonth } from '../app.js';
 import { txRow, emptyHint } from './txlist.js';
 import { openAllocateModal } from './allocate.js';
 
 export function render(app) {
   const data = app.data;
-  const m = models.monthKey(models.todayStr());
+  const m = app.month;
+  const curMonth = models.monthKey(models.todayStr());
+  const isCur = m === curMonth;
   const st = models.monthStats(data, m);
   const pending = models.pendingList(data, m);
   const pendingSum = models.round2(pending.reduce((s, t) => s + models.unallocatedOf(t), 0));
@@ -58,14 +60,20 @@ export function render(app) {
     </section>`
     : '';
 
-  const listHtml = recent.length ? recent.map((t) => txRow(data, t, { del: true })).join('') : emptyHint('本月还没有记录，点下面「记一笔」开始');
+  const listHtml = recent.length ? recent.map((t) => txRow(data, t, { del: true })).join('') : emptyHint(`${isCur ? '本月' : '该月'}还没有记录，点下面「记一笔」开始`);
 
   return `
   <section class="hero">
     <div class="hero-top">
-      <span class="hero-label">${esc(models.monthLabel(m))} · 本月结余</span>
-      <button class="hero-more" data-goto="reports">统计 ›</button>
+      <button class="hero-month" data-month-pick aria-label="切换月份">
+        <span>${esc(models.monthLabel(m))}</span><span class="hm-caret">▾</span>
+      </button>
+      <div class="hero-right">
+        ${isCur ? '' : '<button class="hero-back" data-month-now>回本月</button>'}
+        <button class="hero-more" data-goto="reports">统计 ›</button>
+      </div>
     </div>
+    <div class="hero-label">${isCur ? '本月结余' : '该月结余'}</div>
     <div class="hero-net ${st.net < 0 ? 'neg' : ''}">${esc(models.fmtMoney(st.net))}</div>
     <div class="hero-stats">
       <div><span class="hs-label">收入</span><b>${esc(models.fmtMoney(st.income))}</b></div>
@@ -92,14 +100,52 @@ export function render(app) {
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>本月记录</h2><span class="section-sub">${recent.length ? recent.length + ' 条' : ''}</span></div>
+    <div class="section-head"><h2>${isCur ? '本月记录' : `${Number(m.slice(5))}月记录`}</h2><span class="section-sub">${recent.length ? recent.length + ' 条' : ''}</span></div>
     <div class="card list-card">${listHtml}</div>
   </section>`;
+}
+
+/** 月份选择弹窗：点首页左上角的月份打开 */
+export function openMonthPicker() {
+  const months = models.monthOptions(app.data, { back: 24 });
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-overlay';
+  wrap.innerHTML = `
+    <div class="modal-card">
+      <div class="modal-title">选择月份</div>
+      <div class="modal-sub">查看任意月份的收入、支出、账户余额与记录</div>
+      <div class="month-grid">
+        ${months.map((k) => `
+          <button class="month-cell ${k === app.month ? 'sel' : ''}" data-pick="${esc(k)}">
+            <span class="mc-y">${esc(k.slice(0, 4))}</span>
+            <span class="mc-m">${Number(k.slice(5))}月</span>
+          </button>`).join('')}
+      </div>
+      <div class="modal-actions">
+        <button class="btn outline" id="month-cancel">关闭</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.querySelector('#month-cancel').addEventListener('click', close);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelectorAll('[data-pick]').forEach((b) => {
+    b.addEventListener('click', () => {
+      close();
+      setMonth(b.dataset.pick);
+    });
+  });
 }
 
 export function bind() {
   document.querySelectorAll('[data-goto]').forEach((b) => {
     b.addEventListener('click', () => go(b.dataset.goto));
+  });
+  document.querySelectorAll('[data-month-pick]').forEach((b) => {
+    b.addEventListener('click', openMonthPicker);
+  });
+  document.querySelectorAll('[data-month-now]').forEach((b) => {
+    b.addEventListener('click', () => setMonth(models.monthKey(models.todayStr())));
   });
   document.querySelectorAll('[data-account]').forEach((b) => {
     b.addEventListener('click', () => go(`account/${b.dataset.account}`));

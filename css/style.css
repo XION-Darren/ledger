@@ -360,9 +360,22 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 .dh-name { font-size: 16px; font-weight: 600; }
 .dh-bank { font-size: 11.5px; color: var(--label-3); }
 .dh-balance { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 10px 0 12px; }
+.dh-balance-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.dh-balance-btn .dh-cal-hint {
+  font-size: 11.5px;
+  color: var(--tint);
+  margin-left: auto;
+  padding-bottom: 2px;
+}
 .dh-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   gap: 6px;
   padding: 10px 0;
   border-top: .5px solid var(--separator);
@@ -498,13 +511,10 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 .form-row input::placeholder { color: var(--label-3); }
 .note-tags {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 7px;
   padding: 2px 0 12px 102px;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
-.note-tags::-webkit-scrollbar { display: none; }
 .note-tags .chip { font-size: 12.5px; padding: 5px 11px; flex: 0 0 auto; }
 
 /* 分配编辑器 */
@@ -938,6 +948,85 @@ code { background: rgba(0, 0, 0, .06); border-radius: 5px; padding: 1px 5px; fon
 .positive { color: var(--in-text) !important; }
 .negative { color: var(--red) !important; }
 
+/* ---------- 首页月份切换 ---------- */
+.hero-month {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .88);
+  background: rgba(255, 255, 255, .14);
+  padding: 5px 11px;
+  border-radius: 999px;
+}
+.hero-month:active { opacity: .7; }
+.hm-caret { font-size: 9px; opacity: .85; transform: translateY(-1px); }
+.hero-right { display: flex; align-items: center; gap: 10px; }
+.hero-back {
+  font-size: 12px;
+  color: #fff;
+  background: rgba(255, 255, 255, .2);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.hero-label { margin-top: 12px; }
+
+/* 月份选择弹窗 */
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  max-height: 44vh;
+  overflow-y: auto;
+  margin: 12px 0 4px;
+  padding: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+.month-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 9px 4px;
+  border-radius: 12px;
+  background: rgba(118, 118, 128, .1);
+}
+.month-cell .mc-y { font-size: 10px; color: var(--label-3); }
+.month-cell .mc-m { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.month-cell.sel { background: var(--tint); color: #fff; }
+.month-cell.sel .mc-y { color: rgba(255, 255, 255, .78); }
+button.month-title { padding: 4px 10px; border-radius: 10px; }
+button.month-title:active { background: var(--tint-soft); }
+
+/* ---------- 余额核对弹窗 ---------- */
+.cal-book {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  background: var(--tint-soft);
+  border-radius: 12px;
+  padding: 11px 14px;
+  margin-top: 12px;
+}
+.cal-book span { font-size: 12.5px; color: var(--label-2); }
+.cal-book b { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--tint); }
+.cal-diff { font-size: 12px; line-height: 1.55; color: var(--label-3); padding: 10px 2px 2px; }
+.cal-diff.up, .cal-diff.ok { color: var(--in-text); }
+.cal-diff.down { color: var(--out-text); }
+
+/* ---------- 危险操作区 ---------- */
+.danger-zone {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 59, 48, .06);
+  border: 1px solid rgba(255, 59, 48, .18);
+}
+.dz-title { font-size: 14px; font-weight: 600; color: var(--red); }
+.dz-desc { font-size: 12px; line-height: 1.6; color: var(--label-2); margin: 5px 0 11px; }
+.btn.danger { background: rgba(255, 59, 48, .1); color: var(--red); border: 1px solid rgba(255, 59, 48, .3); }
+
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #13111C;
@@ -963,4 +1052,7 @@ code { background: rgba(0, 0, 0, .06); border-radius: 5px; padding: 1px 5px; fon
   .pending-card { background: #241C12; border-color: rgba(255, 149, 0, .3); }
   .acct-grid .acct-cell.sel { background: var(--tint-soft); }
   .amount-box { background: linear-gradient(180deg, var(--bg) 78%, rgba(19, 17, 28, 0)); }
+  .month-cell { background: rgba(255, 255, 255, .08); }
+  .month-cell.sel { background: var(--tint); }
+  .danger-zone { background: rgba(255, 59, 48, .1); }
 }

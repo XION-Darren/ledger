@@ -326,6 +326,91 @@ test('reconcile 账实核对：一致 / 有差异', () => {
   assert.equal(bad.checks.find((c) => c.id === 'actual').ok, false);
 });
 
+/* ---------------- 余额校准（adjust） ---------------- */
+
+test('adjust 只调账户余额，不进收支统计', () => {
+  const data = sampleLedger();
+  data.transactions.push({
+    id: 'a1', type: 'adjust', date: '2026-03-20', amount: -50, accountId: 'life', note: '余额校准',
+  });
+  const st = m.monthStats(data, '2026-03');
+  const life = st.accounts.find((a) => a.id === 'life');
+  assert.equal(life.adjust, -50);
+  assert.equal(life.closing, 1050); // 期初 -100（上月支出）+ 分配 1500 − 支出 300 − 校准 50
+  assert.equal(st.expense, 3100); // 校准不算支出
+  assert.equal(st.income, 9000);
+  assert.equal(st.adjust, -50);
+});
+
+test('adjust 正向校准补回差额', () => {
+  const data = sampleLedger();
+  data.transactions.push({ id: 'a1', type: 'adjust', date: '2026-03-20', amount: 80, accountId: 'wish' });
+  const st = m.monthStats(data, '2026-03');
+  const wish = st.accounts.find((a) => a.id === 'wish');
+  assert.equal(wish.closing, 380); // 500 分配 − 200 支出 + 80 校准
+  assert.equal(st.adjust, 80);
+});
+
+test('adjust 历史月份的校准计入下月期初', () => {
+  const data = sampleLedger();
+  data.transactions.push({ id: 'a1', type: 'adjust', date: '2026-03-31', amount: 80, accountId: 'wish' });
+  const mar = m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'wish');
+  const apr = m.monthStats(data, '2026-04').accounts.find((a) => a.id === 'wish');
+  assert.equal(mar.closing, apr.opening);
+  assert.equal(apr.adjust, 0);
+});
+
+test('adjust 校验：差额为 0 拒绝，负数允许', () => {
+  const data = m.emptyLedger();
+  const zero = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: 0, accountId: 'life' }, data);
+  assert.ok(m.validateTransaction(zero, data).length > 0);
+  const bad = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: 10, accountId: 'nope' }, data);
+  assert.ok(m.validateTransaction(bad, data).some((e) => e.includes('账户')));
+  const ok = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: -10, accountId: 'life' }, data);
+  assert.equal(m.validateTransaction(ok, data).length, 0);
+});
+
+test('adjust 后账实核对差额归零', () => {
+  const data = sampleLedger();
+  const life = m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'life');
+  const target = 1234.5;
+  data.transactions.push({
+    id: 'a1', type: 'adjust', date: '2026-03-20', amount: m.round2(target - life.closing), accountId: 'life',
+  });
+  m.setActualBalances(data, '2026-03', { life: target });
+  const rc = m.reconcile(data, '2026-03');
+  const row = rc.rows.find((r) => r.id === 'life');
+  assert.equal(row.closing, target);
+  assert.equal(row.diff, 0);
+  assert.equal(rc.checks.find((c) => c.id === 'balance').ok, true);
+});
+
+/* ---------------- 默认标签 ---------------- */
+
+test('默认标签补齐：差旅含自驾/油费/过路费，且只补一次', () => {
+  const data = m.emptyLedger();
+  data.accounts = data.accounts.map((a) => (a.id === 'travel' ? { ...a, tags: ['高铁'] } : a));
+  data.settings = {};
+  const out = m.ensureData(data);
+  const travel = out.accounts.find((a) => a.id === 'travel');
+  assert.ok(travel.tags.includes('自驾'));
+  assert.ok(travel.tags.includes('油费'));
+  assert.ok(travel.tags.includes('高铁'));
+
+  // 用户之后手动删掉自驾，再次进入不应被补回
+  out.accounts = out.accounts.map((a) => (a.id === 'travel' ? { ...a, tags: ['高铁'] } : a));
+  const again = m.ensureData(out);
+  assert.ok(!again.accounts.find((a) => a.id === 'travel').tags.includes('自驾'));
+});
+
+test('monthOptions 含最近月份且不含未来', () => {
+  const cur = m.monthKey(m.todayStr());
+  const opts = m.monthOptions(m.emptyLedger(), { back: 6 });
+  assert.equal(opts[0], cur);
+  assert.ok(!opts.some((k) => k > cur));
+  assert.equal(opts.length, 6);
+});
+
 /* ---------------- 迁移 ---------------- */
 
 test('migrateLedger v1 → v2 账户映射', () => {

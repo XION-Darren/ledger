@@ -29,6 +29,7 @@ export const app = {
   connected: false,  // 是否已配置 GitHub
   current: 'home',
   param: null,       // 路由参数（如 account/life 里的 life）
+  month: models.monthKey(models.todayStr()), // 当前查看的月份（首页/账户/统计共用）
   _toastTimer: null,
 };
 
@@ -78,6 +79,59 @@ export function allocateIncome(id, allocations) {
 /** 保存某月实际余额（账实核对） */
 export function saveActualBalances(month, map) {
   return persist((d) => models.setActualBalances(d, month, map));
+}
+
+/**
+ * 切换查看月份（首页 / 账户 / 统计共用）。不允许超过当前月。
+ */
+export function setMonth(m) {
+  const cur = models.monthKey(models.todayStr());
+  if (!/^\d{4}-\d{2}$/.test(m || '')) return;
+  app.month = m > cur ? cur : m;
+  render();
+}
+
+/**
+ * 余额校准：把某账户的账面余额对齐到银行 App 上的实际余额。
+ * 差额记一条 adjust 记录（可正可负），可随时删除该记录回滚。
+ * @returns {Promise<object|null>} 生成的记录；差额为 0 时返回 null
+ */
+export async function adjustBalance(accId, actualAmount, date) {
+  const st = models.monthStats(app.data, app.month);
+  const row = st.accounts.find((a) => a.id === accId);
+  if (!row) throw new Error('账户不存在');
+  const target = models.round2(actualAmount);
+  const delta = models.round2(target - row.closing);
+  if (Math.abs(delta) < 0.005) return null;
+
+  const tx = models.normalizeTransaction({
+    type: 'adjust',
+    date: date || models.todayStr(),
+    amount: delta,
+    accountId: accId,
+    note: `余额校准（${models.fmtNum(row.closing)} → ${models.fmtNum(target)}）`,
+  }, app.data);
+  const errs = models.validateTransaction(tx, app.data);
+  if (errs.length) throw new Error(errs.join('；'));
+  await persist((d) => {
+    d.transactions.push(tx);
+    // 同时把实际值记进当月账实核对表，报表里能直接看到差已平掉
+    models.setActualBalances(d, models.monthKey(tx.date), { [accId]: target });
+  });
+  return tx;
+}
+
+/**
+ * 清空所有交易记录（保留账户配置、收入分类、支付方式）。
+ * 账户的 openingBalance 也归零，等于一切从零开始记账。
+ */
+export function clearTransactions() {
+  return persist((d) => {
+    d.transactions = [];
+    d.balances = {};
+    d.accounts = d.accounts.map((a) => ({ ...a, openingBalance: 0 }));
+    d.meta = { ...(d.meta || {}), nextId: 1 };
+  });
 }
 
 export function saveAccounts(list) {
