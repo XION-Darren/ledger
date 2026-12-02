@@ -66,18 +66,33 @@ export const storage = {
 
   /* ---------- GitHub API ---------- */
 
-  async _request(method, path, body) {
+  /**
+   * @param {number} timeoutMs 超时毫秒。默认 20s；读操作传更小的值让它尽快失败，
+   *        避免弱网下 fetch 挂起把首屏卡住。
+   */
+  async _request(method, path, body, timeoutMs = 20000) {
     const cfg = this.getConfig();
-    const res = await fetch(`${API}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'ledger-app',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(`${API}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'ledger-app',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      if (err.name === 'AbortError') throw new Error('网络请求超时');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;
       try {
@@ -95,7 +110,7 @@ export const storage = {
   async fetchRemote() {
     const d = this._dataRepo();
     try {
-      const j = await this._request('GET', `/repos/${encodeURIComponent(d.owner)}/${encodeURIComponent(d.repo)}/contents/${DATA_PATH}`);
+      const j = await this._request('GET', `/repos/${encodeURIComponent(d.owner)}/${encodeURIComponent(d.repo)}/contents/${DATA_PATH}`, null, 10000);
       // atob 返回 Latin-1 字符串，须按 UTF-8 解码，否则中文会乱码
       const binary = atob(j.content.replace(/\s/g, ''));
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));

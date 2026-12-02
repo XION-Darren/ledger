@@ -5,7 +5,8 @@
 import { boot } from './app.js';
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // updateViaCache:'none' → 每次启动都向服务器核对 sw.js，发布后能尽快换上新缓存
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
 
 boot().catch((e) => console.error(e));

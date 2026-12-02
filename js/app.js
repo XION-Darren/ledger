@@ -202,7 +202,7 @@ function parseHash() {
   return { route: ROUTES[route] ? route : 'home', param: segs[1] || null };
 }
 
-function render() {
+function render(keepScroll) {
   const { route, param } = parseHash();
   app.current = route;
   app.param = param;
@@ -221,7 +221,7 @@ function render() {
   document.querySelectorAll('.tab-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.route === navKey);
   });
-  window.scrollTo(0, 0);
+  if (!keepScroll) window.scrollTo(0, 0);
   updateSyncBadge();
 }
 
@@ -231,26 +231,80 @@ function bindNav() {
   });
 }
 
+/** 给 Promise 加超时，避免弱网下无限等待 */
+function withTimeout(promise, ms, label = '网络超时') {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
+
+/**
+ * 后台静默同步：首屏已经用本地缓存画完了，这里只负责把远端的新数据追上来。
+ * 期间用户如果记了账（updatedAt 变了）就放弃覆盖，避免把刚记的记录冲掉。
+ */
+async function syncInBackground() {
+  const stamp = app.data.meta?.updatedAt || 0;
+  try {
+    const r = await withTimeout(storage.sync(), 15000);
+    if (!r.data) return;
+    // 用户已经产生了新操作 → 保留本地，并把本地写回缓存（storage.sync 可能覆盖过）
+    if ((app.data.meta?.updatedAt || 0) !== stamp) {
+      storage.saveLocal(app.data);
+      return;
+    }
+    const next = models.migrateLedger(r.data);
+    app.sha = r.sha;
+    const nextStamp = next.meta?.updatedAt || 0;
+    if (nextStamp > stamp) {
+      app.data = next;
+      app.pending = false;
+      render(true); // 保留滚动位置，别把正在看的列表弹回顶部
+    }
+    updateSyncBadge();
+  } catch (e) {
+    console.warn('后台同步失败', e);
+    app.pending = true;
+    updateSyncBadge();
+  }
+}
+
 export async function boot() {
   app.connected = storage.isConfigured();
-  if (app.connected) {
+  const local = storage.loadLocal();
+
+  // ① 先用本地缓存立刻出首屏（有缓存时 0 网络等待）
+  app.data = models.migrateLedger(local);
+  window.addEventListener('hashchange', () => render());
+  bindNav();
+  render();
+
+  if (!app.connected) return;
+
+  // ② 本地没有数据（首次安装 / 清过缓存）：必须等远端，否则空账本会把它覆盖掉
+  if (!local) {
+    const main = document.getElementById('main');
+    if (main) main.innerHTML = '<div class="card boot-tip">首次加载，正在同步数据…</div>';
     try {
-      const r = await storage.sync();
+      const r = await withTimeout(storage.sync(), 15000);
       if (r.data) {
         app.data = models.migrateLedger(r.data);
         app.sha = r.sha;
         app.pending = false;
+      } else {
+        app.pending = true;
       }
     } catch (e) {
-      console.warn('同步失败，使用本地缓存', e);
+      console.warn('首次同步失败', e);
       app.pending = true;
     }
+    render();
+    return;
   }
-  if (!app.data) {
-    app.data = models.migrateLedger(storage.loadLocal()) || models.emptyLedger();
-    if (app.connected) app.pending = true; // 本地有数据未同步
-  }
-  window.addEventListener('hashchange', render);
-  bindNav();
-  render();
+
+  // ③ 有本地缓存：后台慢慢同步，不挡首屏
+  syncInBackground();
 }

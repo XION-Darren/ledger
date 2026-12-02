@@ -1,6 +1,6 @@
 {
   "name": "ledger",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "流水账 · 纯静态 PWA（零构建、零依赖）",

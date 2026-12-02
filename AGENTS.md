@@ -150,8 +150,22 @@ powershell -ExecutionPolicy Bypass -File "publish.ps1" -Version v2.0 -Message "�
 - 本地预览：`node tools/serve.mjs . 8080`；测试：`node tests/run-tests.js`（48 条）
 - 图标：`assets/icon.svg` 源文件，`tools/make-icons.ps1` 生成 PNG
 
+### 加载速度与缓存策略（v2.2 起，改发布流程前必读）
+
+两条铁律，破坏任何一条都会让手机打开变慢：
+
+1. **sw.js 必须是「缓存优先」**，静态资源命中缓存直接返回。曾经用过 network-first（每次打开都先等 GitHub Pages 响应），实测弱网下首屏 2 秒起步，已废弃。
+2. **boot() 不能 await 远端**。首屏一律用 `localStorage` 缓存立即渲染，GitHub 同步放后台（`syncInBackground`）。`api.github.com` 在国内经常卡 3~5 秒甚至超时，一旦阻塞首屏就是白屏干等。
+
+配套约束：
+
+- **每次发布都要改 `sw.js` 里的 `CACHE` 名字**（`ledger-cache-vN` → `vN+1`）。缓存优先靠版本号换新，名字不变则老用户永远拿旧文件。
+- `install` 预缓存用 `new Request(url, { cache: 'reload' })` 绕过 HTTP 缓存；逐个 `add` 容错，别用 `addAll`（一个 404 会让整个 SW 装不上）。
+- 注册 SW 时带 `{ updateViaCache: 'none' }`，保证每次启动都向服务器核对 sw.js。
+- 更新生效节奏：发布后**第一次打开仍用旧缓存**（新 SW 在后台装），**第二次打开起才是新版**。这是缓存优先的代价，换来的是每次打开都是毫秒级。
+
 ## 当前版本状态
 
-- 最新已归档：v2.1（月份切换 / 余额校准 / 趋势图纵轴 / 清空数据 / 修复收入行无法删除）
-- 上一版本：v2.0（账户=资金容器 + 收入分配 + 月底核对）
-- 历史：v1.0（消费分类旧结构）
+- 最新已归档：v2.2（启动加速：SW 改缓存优先、首屏不等远端、请求加超时）
+- 上一版本：v2.1（月份切换 / 余额校准 / 趋势图纵轴 / 清空数据 / 修复收入行无法删除）
+- 历史：v2.0（账户=资金容器 + 收入分配 + 月底核对）、v1.0（消费分类旧结构）

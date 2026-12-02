@@ -945,6 +945,7 @@ code { background: rgba(0, 0, 0, .06); border-radius: 5px; padding: 1px 5px; fon
 }
 
 .error-card { color: var(--red); text-align: center; }
+.boot-tip { text-align: center; color: var(--label-2); font-size: 14px; padding: 28px 16px; }
 .positive { color: var(--in-text) !important; }
 .negative { color: var(--red) !important; }
 

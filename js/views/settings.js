@@ -138,7 +138,7 @@ export function render() {
     </div>
     <div class="collapsible-body" id="sec-about" hidden>
       <div class="card form-card about">
-        <div class="about-line">流水账 Ledger v2.1 · 纯静态 PWA · 零依赖</div>
+        <div class="about-line">流水账 Ledger v2.2 · 纯静态 PWA · 零依赖</div>
         <div class="about-line">5 个资金账户：生活 / 差旅 / 固支 / 愿望 / 理财</div>
         <div class="about-line">数据文件：<code>data/ledger.json</code>（数据仓库内，建议私有）</div>
         <div class="about-line"><button class="link-btn" id="btn-reset-local">清除本机缓存数据</button></div>
