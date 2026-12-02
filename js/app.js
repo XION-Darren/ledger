@@ -278,6 +278,8 @@ export async function boot() {
 
   // ① 先用本地缓存立刻出首屏（有缓存时 0 网络等待）
   app.data = models.migrateLedger(local);
+  // 迁移/默认标签补齐的结果回写缓存，避免每次启动重算、也避免用户删过的标签又被补回来
+  if (local) storage.saveLocal(app.data);
   window.addEventListener('hashchange', () => render());
   bindNav();
   render();

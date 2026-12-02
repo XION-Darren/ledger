@@ -403,6 +403,20 @@ test('默认标签补齐：差旅含自驾/油费/过路费，且只补一次', 
   assert.ok(!again.accounts.find((a) => a.id === 'travel').tags.includes('自驾'));
 });
 
+test('旧 tagSeed 已写入但标签缺失时，仍会补齐（v2.1 清库留下的坑）', () => {
+  const data = m.emptyLedger();
+  data.accounts = data.accounts.map((a) =>
+    a.id === 'travel' ? { ...a, tags: ['高铁', '住宿', '出差餐', '打车', '机酒'] } : a
+  );
+  data.settings = { tagSeed: 'v2.1' }; // 标记说补过了，实际标签还是旧的
+  const out = m.ensureData(data);
+  const travel = out.accounts.find((a) => a.id === 'travel');
+  assert.ok(travel.tags.includes('自驾'));
+  assert.ok(travel.tags.includes('油费'));
+  assert.ok(travel.tags.includes('过路费'));
+  assert.notEqual(out.settings.tagSeed, 'v2.1');
+});
+
 test('monthOptions 含最近月份且不含未来', () => {
   const cur = m.monthKey(m.todayStr());
   const opts = m.monthOptions(m.emptyLedger(), { back: 6 });
