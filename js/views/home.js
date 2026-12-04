@@ -7,6 +7,7 @@ import { esc } from '../charts.js';
 import { app, go, deleteTransaction, toast, rerender, setMonth } from '../app.js';
 import { txRow, emptyHint } from './txlist.js';
 import { openAllocateModal } from './allocate.js';
+import { openEditModal } from './edit.js';
 
 export function render(app) {
   const data = app.data;
@@ -60,7 +61,7 @@ export function render(app) {
     </section>`
     : '';
 
-  const listHtml = recent.length ? recent.map((t) => txRow(data, t, { del: true })).join('') : emptyHint(`${isCur ? '本月' : '该月'}还没有记录，点下面「记一笔」开始`);
+  const listHtml = recent.length ? recent.map((t) => txRow(data, t, { del: true, edit: true })).join('') : emptyHint(`${isCur ? '本月' : '该月'}还没有记录，点下面「记一笔」开始`);
 
   return `
   <section class="hero">
@@ -152,6 +153,11 @@ export function bind() {
   });
   document.querySelectorAll('[data-alloc-tx]').forEach((b) => {
     b.addEventListener('click', () => openAllocateModal(b.dataset.allocTx));
+  });
+  document.querySelectorAll('[data-edit]').forEach((b) => {
+    const open = (e) => { e.stopPropagation(); openEditModal(b.dataset.edit); };
+    b.addEventListener('click', open);
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e); } });
   });
   document.querySelectorAll('[data-del]').forEach((b) => {
     b.addEventListener('click', async (e) => {

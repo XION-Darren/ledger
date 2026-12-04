@@ -10,7 +10,7 @@
  * 不拦截 api.github.com（跨域数据请求）与 data/ 目录。
  */
 
-const CACHE = 'ledger-cache-v6';
+const CACHE = 'ledger-cache-v7';
 const ASSETS = [
   './',
   './index.html',
@@ -25,6 +25,7 @@ const ASSETS = [
   './js/views/accounts.js',
   './js/views/entry.js',
   './js/views/allocate.js',
+  './js/views/edit.js',
   './js/views/txlist.js',
   './js/views/reports.js',
   './js/views/settings.js',

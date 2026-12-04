@@ -6,6 +6,7 @@ import * as models from '../models.js';
 import { esc } from '../charts.js';
 import { app, go, toast, rerender, deleteTransaction, addTransaction, adjustBalance, setMonth } from '../app.js';
 import { openMonthPicker } from './home.js';
+import { openEditModal } from './edit.js';
 
 const state = { range: 'month' }; // 明细页筛选：month | all
 
@@ -123,7 +124,7 @@ function renderDetail(app) {
           : kind === 'income' ? '收入分配' : kind === 'funding' ? '注资' : '调整余额';
         const sub = [(tx.date || '').slice(5), kindText].filter(Boolean).join(' · ');
         return `
-        <div class="tx-row">
+        <div class="tx-row editable" data-id="${esc(tx.id)}" data-edit="${esc(tx.id)}" role="button" tabindex="0">
           <div class="tx-icon">${esc(icon)}</div>
           <div class="tx-main">
             <div class="tx-note">${esc(title)}</div>
@@ -337,6 +338,11 @@ export function bind() {
   });
   document.querySelectorAll('[data-calibrate]').forEach((b) => {
     b.addEventListener('click', () => openCalibrateModal(b.dataset.calibrate));
+  });
+  document.querySelectorAll('[data-edit]').forEach((b) => {
+    const open = (e) => { e.stopPropagation(); openEditModal(b.dataset.edit); };
+    b.addEventListener('click', open);
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e); } });
   });
   document.querySelectorAll('[data-del]').forEach((b) => {
     b.addEventListener('click', async (e) => {

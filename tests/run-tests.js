@@ -288,6 +288,76 @@ test('totalAssets 含待分配', () => {
   assert.equal(st.totalAssets, 5800);
 });
 
+/* ---------------- 编辑记录（app.editTransaction 的数据层等价实现） ---------------- */
+
+/** 与 app.js 的 editTransaction 一致：整条重新规范化 + 校验后替换 */
+function applyEdit(data, id, patch) {
+  const old = data.transactions.find((t) => t.id === id);
+  const next = m.normalizeTransaction(
+    { ...old, ...patch, id: old.id, type: old.type, createdAt: old.createdAt },
+    data
+  );
+  const errs = m.validateTransaction(next, data);
+  if (errs.length) throw new Error(errs.join('；'));
+  data.transactions[data.transactions.indexOf(old)] = next;
+  return next;
+}
+
+test('编辑支出：改金额与账户，统计与账户余额跟着变，其它字段保留', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'expense', date: '2026-03-05', amount: 100, accountId: 'life', note: '午饭', payMethod: '微信' }, data),
+  ];
+  const id = data.transactions[0].id;
+  applyEdit(data, id, { amount: 260, accountId: 'travel' });
+  const st = m.monthStats(data, '2026-03');
+  assert.equal(st.expense, 260);
+  assert.equal(st.accounts.find((a) => a.id === 'life').closing, 0);
+  assert.equal(st.accounts.find((a) => a.id === 'travel').closing, -260);
+  assert.equal(data.transactions[0].note, '午饭');
+  assert.equal(data.transactions[0].payMethod, '微信');
+});
+
+test('编辑收入：改分配后待分配与账户余额同步', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'income', date: '2026-03-10', amount: 5000, source: 'salary', allocations: [{ accountId: 'fixed', amount: 3000 }] }, data),
+  ];
+  const id = data.transactions[0].id;
+  assert.equal(m.unallocatedOf(data.transactions[0]), 2000);
+
+  applyEdit(data, id, { allocations: [{ accountId: 'invest', amount: 5000 }] });
+  assert.equal(m.unallocatedOf(data.transactions[0]), 0);
+  const st = m.monthStats(data, '2026-03');
+  assert.equal(st.accounts.find((a) => a.id === 'invest').closing, 5000);
+  assert.equal(st.accounts.find((a) => a.id === 'fixed').closing, 0);
+
+  // 分配可以整体清空 → 回到待分配
+  applyEdit(data, id, { allocations: [] });
+  assert.equal(m.unallocatedOf(data.transactions[0]), 5000);
+
+  assert.throws(
+    () => applyEdit(data, id, { allocations: [{ accountId: 'invest', amount: 6000 }] }),
+    /分配总额不能超过收入金额/
+  );
+});
+
+test('编辑注资与校准：金额改动后余额按新值重算', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'funding', date: '2026-03-02', amount: 200, allocations: [{ accountId: 'invest', amount: 200 }] }, data),
+  ];
+  const fid = data.transactions[0].id;
+  applyEdit(data, fid, { amount: 500, allocations: [{ accountId: 'invest', amount: 500 }] });
+  assert.equal(m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'invest').closing, 500);
+
+  data.transactions.push(m.normalizeTransaction({ type: 'adjust', date: '2026-03-20', amount: -50, accountId: 'life' }, data));
+  const aid = data.transactions[1].id;
+  applyEdit(data, aid, { amount: -80 });
+  assert.equal(m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'life').closing, -80);
+  assert.throws(() => applyEdit(data, aid, { amount: 0 }), /差额为 0/);
+});
+
 /* ---------------- 核对 ---------------- */
 
 test('reconcile 四项核对（有未分配时会提醒）', () => {

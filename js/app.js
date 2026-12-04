@@ -60,6 +60,26 @@ export function updateTransaction(id, patch) {
   });
 }
 
+/**
+ * 编辑一条已有记录：按类型重新规范化 + 校验后整体替换。
+ * 只传要改的字段即可（type / id / createdAt 保持原样）。
+ */
+export function editTransaction(id, patch) {
+  const old = (app.data.transactions || []).find((t) => t.id === id);
+  if (!old) throw new Error('记录不存在');
+  const next = models.normalizeTransaction(
+    { ...old, ...patch, id: old.id, type: old.type, createdAt: old.createdAt },
+    app.data
+  );
+  const errs = models.validateTransaction(next, app.data);
+  if (errs.length) throw new Error(errs.join('；'));
+  return persist((d) => {
+    const i = d.transactions.findIndex((t) => t.id === id);
+    if (i < 0) throw new Error('记录不存在');
+    d.transactions[i] = next;
+  }).then(() => next);
+}
+
 export function deleteTransaction(id) {
   return persist((d) => {
     d.transactions = d.transactions.filter((t) => t.id !== id);

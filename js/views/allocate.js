@@ -16,10 +16,8 @@ export function openAllocateModal(txId, onDone) {
   if (!tx) return;
 
   const accs = models.accountsOf(app.data);
-  const has = (tx.allocations || []).length > 0;
-  const initial = has
-    ? Object.fromEntries((tx.allocations || []).map((a) => [a.accountId, a.amount]))
-    : models.planAllocation(app.data, tx.amount, { byBudget: tx.source === 'salary' });
+  // 只回显已经存在的分配，不预填方案：分配是用户决定的，不是系统猜的
+  const initial = Object.fromEntries((tx.allocations || []).map((a) => [a.accountId, a.amount]));
 
   const rows = accs.map((a) => `
     <label class="alloc-row">

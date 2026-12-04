@@ -96,8 +96,12 @@ function renderBody(app) {
     <div class="card alloc-card">
       <div class="alloc-head">
         <span>分配到账户</span>
-        <button class="link-btn" id="entry-auto">按预算填充</button>
+        <span class="alloc-head-tools">
+          <button class="link-btn" id="entry-auto">按预算填充</button>
+          <button class="link-btn" id="entry-sink">剩余→理财</button>
+        </span>
       </div>
+      <div class="alloc-tip">不填就是「待分配」，之后在首页点这笔收入再分配</div>
       <div class="alloc-list">${allocRows(data)}</div>
       <div class="alloc-sum" id="entry-alloc-sum"></div>
     </div>` : '';
@@ -174,23 +178,44 @@ function refreshAlloc() {
     <span class="${over ? 'negative' : rest > 0.005 ? 'warn' : 'positive'}">${over ? '超出' : '待分配'} <b>${esc(models.fmtMoney(Math.abs(rest)))}</b></span>`;
 }
 
-/** 金额变化时，若用户没手动改过分配，则按来源规则自动填 */
-function autoFillIfUntouched(forceBudget = false) {
-  if (state.type !== 'income' || state.allocTouched) return;
+/** 点「按预算填充」时才算一套方案；用户不动就不填，记为待分配 */
+function fillByPlan(byBudget = true) {
+  if (state.type !== 'income') return;
   const amount = models.round2(parseFloat(state.amount) || 0);
   if (!(amount > 0)) {
     state.alloc = {};
     document.querySelectorAll('[data-alloc]').forEach((i) => { i.value = ''; });
     return;
   }
-  // 工资走预算填充；兼职/其他收入整笔进理财账户
-  const byBudget = forceBudget || state.source === 'salary';
   const plan = models.planAllocation(app.data, amount, { byBudget });
   state.alloc = {};
   Object.entries(plan).forEach(([k, v]) => { state.alloc[k] = String(v); });
   document.querySelectorAll('[data-alloc]').forEach((i) => {
     i.value = state.alloc[i.dataset.alloc] !== undefined ? state.alloc[i.dataset.alloc] : '';
   });
+}
+
+/** 把待分配余额整笔塞给「无预算账户」（理财） */
+function restToSink() {
+  if (state.type !== 'income') return;
+  const amount = models.round2(parseFloat(state.amount) || 0);
+  if (!(amount > 0)) return;
+  const accs = models.accountsOf(app.data);
+  const sink = accs.find((a) => !(a.budget > 0)) || accs[accs.length - 1];
+  if (!sink) return;
+  const input = document.querySelector(`[data-alloc="${sink.id}"]`);
+  if (!input) return;
+  const cur = models.round2(
+    [...document.querySelectorAll('[data-alloc]')].reduce((s, i) => {
+      if (i === input) return s;
+      return s + (parseFloat(i.value) || 0);
+    }, 0)
+  );
+  const rest = models.round2(amount - cur);
+  if (rest <= 0.005) return toast('已经分配完了');
+  input.value = rest;
+  state.alloc[sink.id] = String(rest);
+  state.allocTouched = true;
 }
 
 export function bind(app) {
@@ -218,9 +243,7 @@ export function bind(app) {
   document.querySelectorAll('[data-source]').forEach((b) => {
     b.addEventListener('click', () => {
       state.source = b.dataset.source;
-      if (!state.allocTouched) state.alloc = {};
       rerenderEntry();
-      autoFillIfUntouched();
       refreshAlloc();
     });
   });
@@ -255,8 +278,15 @@ export function bind(app) {
   const autoBtn = document.getElementById('entry-auto');
   if (autoBtn) {
     autoBtn.addEventListener('click', () => {
-      state.allocTouched = false;
-      autoFillIfUntouched(true);
+      state.allocTouched = true;
+      fillByPlan(true);
+      refreshAlloc();
+    });
+  }
+  const sinkBtn = document.getElementById('entry-sink');
+  if (sinkBtn) {
+    sinkBtn.addEventListener('click', () => {
+      restToSink();
       refreshAlloc();
     });
   }
@@ -268,7 +298,6 @@ export function bind(app) {
       const key = b.dataset.del !== undefined ? 'del' : b.dataset.num;
       state.amount = models.pressAmountKey(state.amount, key);
       amountText.textContent = models.moneyStr(state.amount);
-      autoFillIfUntouched();
       refreshAlloc();
     });
   });

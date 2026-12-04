@@ -9,7 +9,7 @@ import { esc } from '../charts.js';
  * 一条交易记录。
  * @param {object} data 账本
  * @param {object} t 交易
- * @param {{del?: boolean}} [opts] del=true 显示删除按钮
+ * @param {{del?: boolean, edit?: boolean}} [opts] del=显示删除按钮，edit=整行可点开编辑
  */
 export function txRow(data, t, opts = {}) {
   const accs = models.accountMap(data);
@@ -46,7 +46,7 @@ export function txRow(data, t, opts = {}) {
   }
 
   return `
-  <div class="tx-row" data-id="${esc(t.id)}">
+  <div class="tx-row ${opts.edit ? 'editable' : ''}" data-id="${esc(t.id)}"${opts.edit ? ` data-edit="${esc(t.id)}" role="button" tabindex="0"` : ''}>
     <div class="tx-icon">${esc(icon)}</div>
     <div class="tx-main">
       <div class="tx-note">${esc(title)}</div>
