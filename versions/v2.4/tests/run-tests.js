@@ -1,0 +1,728 @@
+/**
+ * run-tests.js — 单元测试（Node 直接运行：node tests/run-tests.js）
+ * 覆盖 models.js 全部纯逻辑：分配、余额结转、月度核算、核对、迁移、CSV、校验
+ */
+
+import assert from 'node:assert/strict';
+import * as m from '../js/models.js';
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+const tests = [];
+
+function test(name, fn) {
+  tests.push({ name, fn });
+}
+
+async function runAll() {
+  for (const t of tests) {
+    try {
+      await t.fn();
+      passed++;
+      console.log(`  ✓ ${t.name}`);
+    } catch (e) {
+      failed++;
+      failures.push({ name: t.name, error: e });
+      console.error(`  ✗ ${t.name}\n    ${e.message}`);
+    }
+  }
+  console.log(`\n${passed} 通过, ${failed} 失败`);
+  if (failed > 0) process.exit(1);
+}
+
+/* ---------------- 工具函数 ---------------- */
+
+test('fmtMoney / fmtNum 千分位与负数', () => {
+  assert.equal(m.fmtMoney(1234567.8), '¥1,234,567.8');
+  assert.equal(m.fmtMoney(0), '¥0');
+  assert.equal(m.fmtMoney(12.345), '¥12.35');
+  assert.equal(m.fmtMoney(-500.5), '-¥500.5');
+  assert.equal(m.fmtNum(-1234.5), '-1,234.5');
+});
+
+test('moneyStr 输入框显示', () => {
+  assert.equal(m.moneyStr(''), '0');
+  assert.equal(m.moneyStr('1500'), '1,500');
+  assert.equal(m.moneyStr('1200.'), '1,200.');
+  assert.equal(m.moneyStr('0'), '0');
+});
+
+test('月份工具', () => {
+  assert.equal(m.monthKey('2026-03-14'), '2026-03');
+  assert.equal(m.prevMonthKey('2026-01'), '2025-12');
+  assert.equal(m.nextMonthKey('2026-12'), '2027-01');
+  assert.equal(m.monthLabel('2026-03'), '2026年3月');
+  assert.equal(m.daysLeftInMonth('2026-03-30'), 2);
+});
+
+test('daysBetween', () => {
+  assert.equal(m.daysBetween('2026-01-01', '2026-01-31'), 30);
+  assert.equal(m.daysBetween('2026-01-31', '2026-01-01'), -30);
+});
+
+/* ---------------- 金额键盘 ---------------- */
+
+test('pressAmountKey 数字/退格/小数/0', () => {
+  assert.equal(m.pressAmountKey('', '5'), '5');
+  assert.equal(m.pressAmountKey('123', 'del'), '12');
+  assert.equal(m.pressAmountKey('', 'del'), '');
+  assert.equal(m.pressAmountKey('12', '.'), '12.');
+  assert.equal(m.pressAmountKey('12.', '.'), '12.');
+  assert.equal(m.pressAmountKey('12.34', '5'), '12.34');
+  assert.equal(m.pressAmountKey('0', '5'), '5');
+  assert.equal(m.pressAmountKey('0', '0'), '0');
+});
+
+/* ---------------- 账本结构 ---------------- */
+
+test('emptyLedger 结构完整（5 个账户 + 3 个收入分类）', () => {
+  const l = m.emptyLedger();
+  assert.equal(l.version, 2);
+  assert.equal(l.accounts.length, 5);
+  assert.deepEqual(l.accounts.map((a) => a.id), ['life', 'travel', 'fixed', 'wish', 'invest']);
+  assert.equal(l.incomeSources.length, 3);
+  assert.ok(Array.isArray(l.transactions));
+  assert.ok(l.payMethods.length >= 3);
+  assert.deepEqual(l.balances, {});
+});
+
+test('默认账户预算与银行符合需求', () => {
+  const map = m.accountMap(m.emptyLedger());
+  assert.equal(map.life.budget, 1500);
+  assert.equal(map.life.bank, '浙商银行');
+  assert.equal(map.travel.budget, 3000);
+  assert.equal(map.travel.bank, '南京银行');
+  assert.equal(map.fixed.budget, 1500);
+  assert.equal(map.fixed.bank, '邮储银行');
+  assert.equal(map.wish.budget, 500);
+  assert.equal(map.invest.budget, 0);
+});
+
+/* ---------------- 分配 ---------------- */
+
+test('planAllocation 先按预算填满，剩余进无预算账户', () => {
+  const data = m.emptyLedger();
+  const plan = m.planAllocation(data, 8000);
+  assert.equal(plan.life, 1500);
+  assert.equal(plan.travel, 3000);
+  assert.equal(plan.fixed, 1500);
+  assert.equal(plan.wish, 500);
+  assert.equal(plan.invest, 1500); // 8000 - 6500
+  assert.equal(m.allocTotal(Object.entries(plan).map(([k, v]) => ({ accountId: k, amount: v }))), 8000);
+});
+
+test('planAllocation 收入不够时按优先级递减（固支优先）', () => {
+  const plan = m.planAllocation(m.emptyLedger(), 2000);
+  assert.equal(plan.fixed, 1500); // 房贷水电优先
+  assert.equal(plan.life, 500);
+  assert.equal(plan.travel, undefined);
+  assert.equal(plan.wish, undefined);
+  assert.equal(plan.invest, undefined);
+});
+
+test('planAllocation byBudget=false 整笔进理财账户（兼职场景）', () => {
+  const plan = m.planAllocation(m.emptyLedger(), 860, { byBudget: false });
+  assert.deepEqual(plan, { invest: 860 });
+});
+
+test('allocTotal / unallocatedOf / pendingTotal', () => {
+  const tx = { type: 'income', amount: 1000, allocations: [{ accountId: 'life', amount: 600 }] };
+  assert.equal(m.allocTotal(tx.allocations), 600);
+  assert.equal(m.unallocatedOf(tx), 400);
+  assert.equal(m.unallocatedOf({ type: 'expense', amount: 100 }), 0);
+
+  const data = {
+    transactions: [tx, { type: 'income', amount: 500, allocations: [] }, { type: 'expense', amount: 30 }],
+  };
+  assert.equal(m.pendingTotal(data), 900);
+  assert.equal(m.pendingList(data).length, 2);
+});
+
+/* ---------------- 校验 ---------------- */
+
+test('validateTransaction 合法记录', () => {
+  const data = m.emptyLedger();
+  assert.deepEqual(
+    m.validateTransaction({ date: '2026-03-01', type: 'expense', accountId: 'life', amount: 25 }, data),
+    []
+  );
+  assert.deepEqual(
+    m.validateTransaction({
+      date: '2026-03-01', type: 'income', amount: 1000, source: 'salary',
+      allocations: [{ accountId: 'life', amount: 400 }],
+    }, data),
+    []
+  );
+});
+
+test('validateTransaction 拒绝非法记录', () => {
+  const data = m.emptyLedger();
+  assert.ok(m.validateTransaction({ date: 'bad', type: 'expense', accountId: 'life', amount: 1 }, data).length > 0);
+  assert.ok(m.validateTransaction({ date: '2026-03-01', type: 'expense', accountId: 'nope', amount: 1 }, data).length > 0);
+  assert.ok(m.validateTransaction({ date: '2026-03-01', type: 'expense', accountId: 'life', amount: -5 }, data).length > 0);
+  assert.ok(m.validateTransaction({ date: '2026-03-01', type: 'income', amount: 100, source: 'x' }, data).length > 0);
+  assert.ok(
+    m.validateTransaction({
+      date: '2026-03-01', type: 'income', amount: 100, source: 'salary',
+      allocations: [{ accountId: 'life', amount: 200 }],
+    }, data).length > 0
+  );
+});
+
+test('normalizeTransaction 规范化与分配过滤', () => {
+  const data = m.emptyLedger();
+  const t = m.normalizeTransaction({
+    type: 'income', date: '2026-03-01', amount: '1000.456', source: 'salary',
+    allocations: [{ accountId: 'life', amount: 500 }, { accountId: 'fixed', amount: 0 }, { accountId: '', amount: 10 }],
+  }, data);
+  assert.equal(t.amount, 1000.46);
+  assert.equal(t.allocations.length, 1);
+  assert.equal(t.accountId, undefined);
+
+  const e = m.normalizeTransaction({ type: 'expense', date: '2026-03-01', amount: 30, accountId: 'life' }, data);
+  assert.equal(e.accountId, 'life');
+  assert.equal(e.allocations, undefined);
+});
+
+/* ---------------- 月度核算 ---------------- */
+
+function sampleLedger() {
+  const data = m.emptyLedger();
+  data.transactions = [
+    {
+      id: 'i1', type: 'income', date: '2026-03-01', amount: 8000, source: 'salary', note: '3月工资',
+      allocations: [
+        { accountId: 'life', amount: 1500 },
+        { accountId: 'travel', amount: 3000 },
+        { accountId: 'fixed', amount: 1500 },
+        { accountId: 'wish', amount: 500 },
+        { accountId: 'invest', amount: 1500 },
+      ],
+    },
+    { id: 'e1', type: 'expense', date: '2026-03-05', amount: 300, accountId: 'life', payMethod: '微信', note: '周末吃饭' },
+    { id: 'e2', type: 'expense', date: '2026-03-08', amount: 2000, accountId: 'travel', payMethod: '银行卡', note: '出差' },
+    { id: 'e3', type: 'expense', date: '2026-03-10', amount: 600, accountId: 'fixed', payMethod: '银行卡', note: '房贷' },
+    { id: 'e4', type: 'expense', date: '2026-03-12', amount: 200, accountId: 'wish', payMethod: '微信', note: '衣服' },
+    { id: 'i2', type: 'income', date: '2026-03-15', amount: 1000, source: 'side', note: '外快', allocations: [] },
+    { id: 'e0', type: 'expense', date: '2026-02-20', amount: 100, accountId: 'life', note: '上月' },
+  ];
+  return data;
+}
+
+test('monthStats 收入/支出/分配/待分配', () => {
+  const st = m.monthStats(sampleLedger(), '2026-03');
+  assert.equal(st.income, 9000);
+  assert.equal(st.allocated, 8000);
+  assert.equal(st.unallocated, 1000);
+  assert.equal(st.expense, 3100);
+  assert.equal(st.net, 5900);
+  assert.equal(st.byAccount.life, 300);
+  assert.equal(st.byAccount.travel, 2000);
+  assert.equal(st.bySource.salary, 8000);
+  assert.equal(st.bySource.side, 1000);
+  assert.equal(st.pending.length, 1);
+});
+
+test('monthStats 账户期末余额（期初 + 流入 − 流出）', () => {
+  const st = m.monthStats(sampleLedger(), '2026-03');
+  const get = (id) => st.accounts.find((a) => a.id === id);
+  // 2 月那笔 100 元支出使生活的 3 月期初为 -100
+  assert.equal(get('life').opening, -100);
+  assert.equal(get('life').inflow, 1500);
+  assert.equal(get('life').outflow, 300);
+  assert.equal(get('life').closing, 1100);
+  assert.equal(get('travel').closing, 1000);
+  assert.equal(get('fixed').closing, 900);
+  assert.equal(get('wish').closing, 300);
+  assert.equal(get('invest').closing, 1500);
+});
+
+test('monthStats 跨月结转：上月期末 = 本月期初', () => {
+  const data = sampleLedger();
+  const apr = m.monthStats(data, '2026-04');
+  const mar = m.monthStats(data, '2026-03');
+  for (const a of mar.accounts) {
+    const b = apr.accounts.find((x) => x.id === a.id);
+    assert.equal(b.opening, a.closing, `${a.id} 期初应等于上月期末`);
+    assert.equal(b.inflow, 0);
+    assert.equal(b.outflow, 0);
+  }
+});
+
+test('monthStats 月初之前的支出计入期初', () => {
+  const st = m.monthStats(sampleLedger(), '2026-03');
+  const life = st.accounts.find((a) => a.id === 'life');
+  // 2 月那笔 100 元支出只影响期初（3 月期初 = -100），不影响 3 月支出
+  assert.equal(life.opening, -100);
+  assert.equal(life.outflow, 300);
+  assert.equal(life.closing, 1100);
+});
+
+test('monthStats 注资（funding）只进账户不进收入', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'f1', type: 'funding', date: '2026-03-02', amount: 200, note: '利息', allocations: [{ accountId: 'invest', amount: 200 }] },
+  ];
+  const st = m.monthStats(data, '2026-03');
+  assert.equal(st.income, 0);
+  assert.equal(st.funding, 200);
+  assert.equal(st.accounts.find((a) => a.id === 'invest').closing, 200);
+});
+
+test('monthStats 期初余额参与计算', () => {
+  const data = m.emptyLedger();
+  data.accounts = data.accounts.map((a) => (a.id === 'life' ? { ...a, openingBalance: 500 } : a));
+  data.transactions = [
+    { id: 'e1', type: 'expense', date: '2026-03-05', amount: 300, accountId: 'life' },
+  ];
+  const st = m.monthStats(data, '2026-03');
+  const life = st.accounts.find((a) => a.id === 'life');
+  assert.equal(life.opening, 500);
+  assert.equal(life.closing, 200);
+});
+
+test('totalAssets 含待分配', () => {
+  const st = m.monthStats(sampleLedger(), '2026-03');
+  // 账户合计 1100+1000+900+300+1500 = 4800，待分配 1000
+  assert.equal(st.totalAssets, 5800);
+});
+
+/* ---------------- 编辑记录（app.editTransaction 的数据层等价实现） ---------------- */
+
+/** 与 app.js 的 editTransaction 一致：整条重新规范化 + 校验后替换 */
+function applyEdit(data, id, patch) {
+  const old = data.transactions.find((t) => t.id === id);
+  const next = m.normalizeTransaction(
+    { ...old, ...patch, id: old.id, type: old.type, createdAt: old.createdAt },
+    data
+  );
+  const errs = m.validateTransaction(next, data);
+  if (errs.length) throw new Error(errs.join('；'));
+  data.transactions[data.transactions.indexOf(old)] = next;
+  return next;
+}
+
+test('编辑支出：改金额与账户，统计与账户余额跟着变，其它字段保留', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'expense', date: '2026-03-05', amount: 100, accountId: 'life', note: '午饭', payMethod: '微信' }, data),
+  ];
+  const id = data.transactions[0].id;
+  applyEdit(data, id, { amount: 260, accountId: 'travel' });
+  const st = m.monthStats(data, '2026-03');
+  assert.equal(st.expense, 260);
+  assert.equal(st.accounts.find((a) => a.id === 'life').closing, 0);
+  assert.equal(st.accounts.find((a) => a.id === 'travel').closing, -260);
+  assert.equal(data.transactions[0].note, '午饭');
+  assert.equal(data.transactions[0].payMethod, '微信');
+});
+
+test('编辑收入：改分配后待分配与账户余额同步', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'income', date: '2026-03-10', amount: 5000, source: 'salary', allocations: [{ accountId: 'fixed', amount: 3000 }] }, data),
+  ];
+  const id = data.transactions[0].id;
+  assert.equal(m.unallocatedOf(data.transactions[0]), 2000);
+
+  applyEdit(data, id, { allocations: [{ accountId: 'invest', amount: 5000 }] });
+  assert.equal(m.unallocatedOf(data.transactions[0]), 0);
+  const st = m.monthStats(data, '2026-03');
+  assert.equal(st.accounts.find((a) => a.id === 'invest').closing, 5000);
+  assert.equal(st.accounts.find((a) => a.id === 'fixed').closing, 0);
+
+  // 分配可以整体清空 → 回到待分配
+  applyEdit(data, id, { allocations: [] });
+  assert.equal(m.unallocatedOf(data.transactions[0]), 5000);
+
+  assert.throws(
+    () => applyEdit(data, id, { allocations: [{ accountId: 'invest', amount: 6000 }] }),
+    /分配总额不能超过收入金额/
+  );
+});
+
+test('编辑注资与校准：金额改动后余额按新值重算', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    m.normalizeTransaction({ type: 'funding', date: '2026-03-02', amount: 200, allocations: [{ accountId: 'invest', amount: 200 }] }, data),
+  ];
+  const fid = data.transactions[0].id;
+  applyEdit(data, fid, { amount: 500, allocations: [{ accountId: 'invest', amount: 500 }] });
+  assert.equal(m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'invest').closing, 500);
+
+  data.transactions.push(m.normalizeTransaction({ type: 'adjust', date: '2026-03-20', amount: -50, accountId: 'life' }, data));
+  const aid = data.transactions[1].id;
+  applyEdit(data, aid, { amount: -80 });
+  assert.equal(m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'life').closing, -80);
+  assert.throws(() => applyEdit(data, aid, { amount: 0 }), /差额为 0/);
+});
+
+/* ---------------- 核对 ---------------- */
+
+test('reconcile 四项核对（有未分配时会提醒）', () => {
+  const rc = m.reconcile(sampleLedger(), '2026-03');
+  assert.equal(rc.checks.length, 4);
+  const byId = Object.fromEntries(rc.checks.map((c) => [c.id, c]));
+  assert.equal(byId.alloc.ok, false); // 还有 1000 未分配
+  assert.equal(byId.balance.ok, true);
+  assert.equal(byId.category.ok, true);
+  assert.equal(byId.overview.ok, true);
+  assert.equal(rc.hasActual, false);
+});
+
+test('reconcile 全部分配后第一项通过', () => {
+  const rc = m.reconcile(sampleLedger(), '2026-03');
+  assert.match(rc.checks[0].detail, /待分配/);
+  const data = sampleLedger();
+  data.transactions[5].allocations = [{ accountId: 'invest', amount: 1000 }];
+  const rc2 = m.reconcile(data, '2026-03');
+  assert.equal(rc2.checks[0].ok, true);
+  assert.equal(rc2.stats.unallocated, 0);
+});
+
+test('reconcile 账实核对：一致 / 有差异', () => {
+  const data = sampleLedger();
+  m.setActualBalances(data, '2026-03', { life: 1100, travel: 1000, fixed: 900, wish: 300, invest: 1500 });
+  const ok = m.reconcile(data, '2026-03');
+  assert.equal(ok.hasActual, true);
+  assert.equal(ok.checks.find((c) => c.id === 'actual').ok, true);
+
+  m.setActualBalances(data, '2026-03', { travel: 900 });
+  const bad = m.reconcile(data, '2026-03');
+  const travel = bad.rows.find((r) => r.id === 'travel');
+  assert.equal(travel.actual, 900);
+  assert.equal(travel.diff, -100);
+  assert.equal(bad.checks.find((c) => c.id === 'actual').ok, false);
+});
+
+/* ---------------- 余额校准（adjust） ---------------- */
+
+test('adjust 只调账户余额，不进收支统计', () => {
+  const data = sampleLedger();
+  data.transactions.push({
+    id: 'a1', type: 'adjust', date: '2026-03-20', amount: -50, accountId: 'life', note: '余额校准',
+  });
+  const st = m.monthStats(data, '2026-03');
+  const life = st.accounts.find((a) => a.id === 'life');
+  assert.equal(life.adjust, -50);
+  assert.equal(life.closing, 1050); // 期初 -100（上月支出）+ 分配 1500 − 支出 300 − 校准 50
+  assert.equal(st.expense, 3100); // 校准不算支出
+  assert.equal(st.income, 9000);
+  assert.equal(st.adjust, -50);
+});
+
+test('adjust 正向校准补回差额', () => {
+  const data = sampleLedger();
+  data.transactions.push({ id: 'a1', type: 'adjust', date: '2026-03-20', amount: 80, accountId: 'wish' });
+  const st = m.monthStats(data, '2026-03');
+  const wish = st.accounts.find((a) => a.id === 'wish');
+  assert.equal(wish.closing, 380); // 500 分配 − 200 支出 + 80 校准
+  assert.equal(st.adjust, 80);
+});
+
+test('adjust 历史月份的校准计入下月期初', () => {
+  const data = sampleLedger();
+  data.transactions.push({ id: 'a1', type: 'adjust', date: '2026-03-31', amount: 80, accountId: 'wish' });
+  const mar = m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'wish');
+  const apr = m.monthStats(data, '2026-04').accounts.find((a) => a.id === 'wish');
+  assert.equal(mar.closing, apr.opening);
+  assert.equal(apr.adjust, 0);
+});
+
+test('adjust 校验：差额为 0 拒绝，负数允许', () => {
+  const data = m.emptyLedger();
+  const zero = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: 0, accountId: 'life' }, data);
+  assert.ok(m.validateTransaction(zero, data).length > 0);
+  const bad = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: 10, accountId: 'nope' }, data);
+  assert.ok(m.validateTransaction(bad, data).some((e) => e.includes('账户')));
+  const ok = m.normalizeTransaction({ type: 'adjust', date: '2026-03-01', amount: -10, accountId: 'life' }, data);
+  assert.equal(m.validateTransaction(ok, data).length, 0);
+});
+
+test('adjust 后账实核对差额归零', () => {
+  const data = sampleLedger();
+  const life = m.monthStats(data, '2026-03').accounts.find((a) => a.id === 'life');
+  const target = 1234.5;
+  data.transactions.push({
+    id: 'a1', type: 'adjust', date: '2026-03-20', amount: m.round2(target - life.closing), accountId: 'life',
+  });
+  m.setActualBalances(data, '2026-03', { life: target });
+  const rc = m.reconcile(data, '2026-03');
+  const row = rc.rows.find((r) => r.id === 'life');
+  assert.equal(row.closing, target);
+  assert.equal(row.diff, 0);
+  assert.equal(rc.checks.find((c) => c.id === 'balance').ok, true);
+});
+
+/* ---------------- 默认标签 ---------------- */
+
+test('默认标签补齐：差旅含自驾/油费/过路费，且只补一次', () => {
+  const data = m.emptyLedger();
+  data.accounts = data.accounts.map((a) => (a.id === 'travel' ? { ...a, tags: ['高铁'] } : a));
+  data.settings = {};
+  const out = m.ensureData(data);
+  const travel = out.accounts.find((a) => a.id === 'travel');
+  assert.ok(travel.tags.includes('自驾'));
+  assert.ok(travel.tags.includes('油费'));
+  assert.ok(travel.tags.includes('高铁'));
+
+  // 用户之后手动删掉自驾，再次进入不应被补回
+  out.accounts = out.accounts.map((a) => (a.id === 'travel' ? { ...a, tags: ['高铁'] } : a));
+  const again = m.ensureData(out);
+  assert.ok(!again.accounts.find((a) => a.id === 'travel').tags.includes('自驾'));
+});
+
+test('旧 tagSeed 已写入但标签缺失时，仍会补齐（v2.1 清库留下的坑）', () => {
+  const data = m.emptyLedger();
+  data.accounts = data.accounts.map((a) =>
+    a.id === 'travel' ? { ...a, tags: ['高铁', '住宿', '出差餐', '打车', '机酒'] } : a
+  );
+  data.settings = { tagSeed: 'v2.1' }; // 标记说补过了，实际标签还是旧的
+  const out = m.ensureData(data);
+  const travel = out.accounts.find((a) => a.id === 'travel');
+  assert.ok(travel.tags.includes('自驾'));
+  assert.ok(travel.tags.includes('油费'));
+  assert.ok(travel.tags.includes('过路费'));
+  assert.notEqual(out.settings.tagSeed, 'v2.1');
+});
+
+test('monthOptions 含最近月份且不含未来', () => {
+  const cur = m.monthKey(m.todayStr());
+  const opts = m.monthOptions(m.emptyLedger(), { back: 6 });
+  assert.equal(opts[0], cur);
+  assert.ok(!opts.some((k) => k > cur));
+  assert.equal(opts.length, 6);
+});
+
+/* ---------------- 迁移 ---------------- */
+
+test('migrateLedger v1 → v2 账户映射', () => {
+  const v1 = {
+    version: 1,
+    transactions: [
+      { id: 'a', type: 'expense', account: 'life', amount: 30, date: '2026-08-02', payMethod: '微信', note: '午饭' },
+      { id: 'b', type: 'expense', account: 'fun', amount: 100, date: '2026-08-03', note: '游戏' },
+      { id: 'c', type: 'expense', account: 'urgent', amount: 50, date: '2026-08-04', note: '药' },
+      { id: 'd', type: 'income', account: 'salary', amount: 8000, date: '2026-08-01' },
+      { id: 'e', type: 'income', account: 'bonus', amount: 500, date: '2026-08-05' },
+      { id: 'f', type: 'deposit', account: 'wish', amount: 300, date: '2026-08-06', goalId: 'g1' },
+    ],
+    goals: [{ id: 'g1', name: '旧愿望', target: 1000 }],
+  };
+  const data = m.migrateLedger(v1);
+  assert.equal(data.version, 2);
+  assert.equal(data.transactions.length, 6);
+
+  const byId = Object.fromEntries(data.transactions.map((t) => [t.id, t]));
+  assert.equal(byId.a.accountId, 'life');
+  assert.equal(byId.b.accountId, 'wish');   // 娱乐 → 愿望
+  assert.equal(byId.c.accountId, 'life');   // 医疗 → 生活
+  assert.equal(byId.d.type, 'income');
+  assert.equal(byId.d.source, 'salary');
+  assert.deepEqual(byId.d.allocations, []); // 旧收入变待分配
+  assert.equal(byId.e.source, 'other');     // 奖金 → 其他收入
+  assert.equal(byId.f.type, 'funding');     // 旧愿望存入 → 注资
+  assert.equal(byId.f.allocations[0].accountId, 'wish');
+  assert.equal(data.goals.length, 1);       // 旧愿望保留不丢
+});
+
+test('migrateLedger 对 v2 数据只做字段补全', () => {
+  const v2 = m.migrateLedger({ version: 2, transactions: [], accounts: [{ id: 'x', name: '测试' }] });
+  assert.equal(v2.version, 2);
+  assert.equal(v2.accounts.length, 1);
+  assert.equal(v2.accounts[0].budget, 0);
+  assert.deepEqual(v2.accounts[0].tags, []);
+  assert.ok(Array.isArray(v2.incomeSources) && v2.incomeSources.length === 3);
+});
+
+test('migrateLedger 空数据返回空账本', () => {
+  assert.equal(m.migrateLedger(null).version, 2);
+  assert.equal(m.migrateLedger(undefined).transactions.length, 0);
+});
+
+/* ---------------- CSV ---------------- */
+
+test('transactionsCsv 表头与内容', () => {
+  const csv = m.transactionsCsv(sampleLedger());
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes('日期,类型,账户/来源,金额(元),备注,支付方式,分配明细'));
+  assert.ok(csv.includes('-300'));
+  assert.ok(csv.includes('生活账户 1500'));
+});
+
+test('transactionsCsv 转义与防公式注入', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'x', type: 'expense', date: '2026-03-01', amount: 10, accountId: 'life', note: '带,逗号"和引号', payMethod: '' },
+    { id: 'y', type: 'expense', date: '2026-03-02', amount: 10, accountId: 'life', note: '=HYPERLINK("x")', payMethod: '' },
+    { id: 'z', type: 'expense', date: '2026-03-03', amount: 10, accountId: 'life', note: '+SUM(1,1)', payMethod: '' },
+  ];
+  const csv = m.transactionsCsv(data);
+  assert.ok(csv.includes('"带,逗号""和引号"'));
+  assert.ok(csv.includes("'=HYPERLINK"));
+  assert.ok(csv.includes("'+SUM"));
+  assert.ok(csv.includes(',-10,')); // 金额保持数值
+});
+
+test('monthSummaryCsv 汇总', () => {
+  const csv = m.monthSummaryCsv(sampleLedger(), '2026-03');
+  assert.ok(csv.includes('账户,银行,期初(元),本月分配,本月支出,期末(元),预算'));
+  assert.ok(csv.includes('本月收入,9000'));
+  assert.ok(csv.includes('本月支出,3100'));
+  assert.ok(csv.includes('本月结余,5900'));
+});
+
+/* ---------------- 小结 ---------------- */
+
+test('generateInsight 空数据', () => {
+  const r = m.generateInsight(m.emptyLedger(), '2026-03');
+  assert.match(r.summary, /还没有记录/);
+  assert.equal(r.advice.length, 0);
+});
+
+test('generateInsight 待分配与超预算提醒', () => {
+  const data = sampleLedger();
+  data.accounts = data.accounts.map((a) => (a.id === 'travel' ? { ...a, budget: 1000 } : a));
+  const r = m.generateInsight(data, '2026-03');
+  assert.ok(r.advice.some((a) => /待分配/.test(a)));
+  assert.ok(r.advice.some((a) => /超预算/.test(a)));
+});
+
+/* ---------------- 存储层（mock GitHub） ---------------- */
+
+import { storage } from '../js/storage.js';
+
+function mockLocalStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+}
+
+function mockGitHub({ failFirstPut = false } = {}) {
+  let file = null;
+  let putCount = 0;
+  return async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    if (url.includes('/contents/data/ledger.json')) {
+      if (method === 'GET') {
+        if (!file) return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
+        return { ok: true, status: 200, json: async () => ({ content: btoa(JSON.stringify(file.data)), sha: file.sha }) };
+      }
+      if (method === 'PUT') {
+        putCount++;
+        const body = JSON.parse(opts.body);
+        if (failFirstPut && putCount === 1) {
+          return { ok: false, status: 409, json: async () => ({ message: 'sha mismatch' }) };
+        }
+        if (file && !body.sha) {
+          return { ok: false, status: 422, json: async () => ({ message: "sha wasn't supplied" }) };
+        }
+        if (file && body.sha && body.sha !== file.sha) {
+          return { ok: false, status: 409, json: async () => ({ message: 'sha mismatch' }) };
+        }
+        const jsonStr = decodeURIComponent(escape(atob(body.content)));
+        file = { data: JSON.parse(jsonStr), sha: 'sha-' + putCount };
+        return { ok: true, status: 201, json: async () => ({ content: { sha: file.sha } }) };
+      }
+    }
+    if (url.includes('/repos/')) {
+      const mt = url.match(/\/repos\/([^/]+)\/([^/?]+)/);
+      const full = mt ? `${mt[1]}/${mt[2]}` : 'me/ledger';
+      return { ok: true, status: 200, json: async () => ({ full_name: full, private: true, default_branch: 'main' }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ message: 'not found' }) };
+  };
+}
+
+function setupStorage(opts) {
+  globalThis.localStorage = mockLocalStorage();
+  const fetcher = mockGitHub(opts);
+  globalThis.fetch = fetcher;
+  storage.setConfig({ owner: 'me', repo: 'ledger', token: 'ghp_test' });
+  return fetcher;
+}
+
+test('storage 未配置时 isConfigured=false', () => {
+  globalThis.localStorage = mockLocalStorage();
+  storage.setConfig({ owner: '', repo: '', token: '' });
+  assert.equal(storage.isConfigured(), false);
+});
+
+test('storage save 更新本地缓存并推送远端', async () => {
+  setupStorage();
+  const data = { version: 2, accounts: [], incomeSources: [], transactions: [{ id: 't1' }], meta: { updatedAt: 1 } };
+  const r = await storage.save(data);
+  assert.equal(r.ok, true);
+  assert.ok(r.sha);
+  assert.equal(storage.loadLocal().transactions.length, 1);
+  const remote = await storage.fetchRemote();
+  assert.equal(remote.exists, true);
+  assert.equal(remote.data.transactions[0].id, 't1');
+});
+
+test('storage sync 远端为空时返回本地数据', async () => {
+  setupStorage();
+  storage.saveLocal({ version: 2, transactions: [{ id: 'local1' }], meta: { updatedAt: 100 } });
+  const r = await storage.sync();
+  assert.equal(r.source, 'local');
+  assert.equal(r.data.transactions[0].id, 'local1');
+});
+
+test('storage sync 远端更新时覆盖本地', async () => {
+  setupStorage();
+  await storage.save({ version: 2, transactions: [{ id: 'remote1' }], meta: { updatedAt: 999 } });
+  storage.saveLocal({ version: 2, transactions: [{ id: 'stale' }], meta: { updatedAt: 1 } });
+  const r = await storage.sync();
+  assert.equal(r.source, 'remote');
+  assert.equal(r.data.transactions[0].id, 'remote1');
+});
+
+test('storage pushRemote 409 冲突自动重试', async () => {
+  setupStorage({ failFirstPut: true });
+  const r = await storage.save({ version: 2, transactions: [{ id: 'x' }], meta: { updatedAt: 1 } });
+  assert.equal(r.ok, true);
+  const remote = await storage.fetchRemote();
+  assert.equal(remote.data.transactions[0].id, 'x');
+});
+
+test('storage 连续 save 覆盖已存在文件（422 自动补 sha 重试）', async () => {
+  setupStorage();
+  const r1 = await storage.save({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
+  assert.equal(r1.ok, true);
+  const r2 = await storage.save({ version: 2, transactions: [{ id: 'a' }, { id: 'b' }], meta: { updatedAt: 2 } });
+  assert.equal(r2.ok, true);
+  const remote = await storage.fetchRemote();
+  assert.equal(remote.data.transactions.length, 2);
+});
+
+test('storage testConnection 返回仓库信息', async () => {
+  setupStorage();
+  const info = await storage.testConnection();
+  assert.equal(info.ok, true);
+  assert.equal(info.fullName, 'me/ledger');
+});
+
+test('storage 独立数据仓库配置生效（代码/数据分离）', async () => {
+  globalThis.localStorage = mockLocalStorage();
+  globalThis.fetch = mockGitHub();
+  storage.setConfig({ owner: 'me', repo: 'app', token: 'ghp_test', dataOwner: 'me', dataRepo: 'app-data' });
+  const r = await storage.save({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
+  assert.equal(r.ok, true);
+  const info = await storage.testConnection();
+  assert.equal(info.fullName, 'me/app');
+  assert.equal(info.dataRepo, 'me/app-data');
+  assert.equal(info.dataPrivate, true);
+});
+
+test('storage 数据仓库留空时回退代码仓库', async () => {
+  setupStorage();
+  await storage.save({ version: 2, transactions: [], meta: { updatedAt: 1 } });
+  const info = await storage.testConnection();
+  assert.equal(info.dataRepo, 'me/ledger');
+});
+
+await runAll();
