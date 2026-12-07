@@ -7,6 +7,12 @@ import * as categories from '../categories.js';
 import { donut, bars, esc } from '../charts.js';
 import { app, rerender, toast, saveActualBalances, setMonth, go } from '../app.js';
 import { openMonthPicker, openIncomeListModal } from './home.js';
+import { txRow } from './txlist.js';
+import { openEditModal } from './edit.js';
+
+/** 展开中的分类明细：key = `账户id|方向|分类id`，只影响本页，不跳转任何视图 */
+const view = { cat: null };
+const catKey = (accId, flow, catId) => `${accId}|${flow}|${catId}`;
 
 function legendRows(items, total, emptyText) {
   if (!items.length) return `<div class="empty-hint">${esc(emptyText)}</div>`;
@@ -17,6 +23,21 @@ function legendRows(items, total, emptyText) {
       <span class="legend-val">${esc(models.fmtMoney(it.value))}</span>
       <span class="legend-pct">${total > 0 ? ((it.value / total) * 100).toFixed(1) : '0.0'}%</span>
     </div>`).join('');
+}
+
+/** 某账户某分类的明细：就在卡片下方展开，不换视图、不跳顶部 */
+function catDetailBlock(account, item) {
+  const txs = [...item.txs].sort((a, b) =>
+    (b.tx.date || '').localeCompare(a.tx.date || '') || (b.tx.createdAt || 0) - (a.tx.createdAt || 0));
+  const list = txs.map(({ tx }) => txRow(app.data, tx, { edit: true })).join('');
+  return `
+  <div class="cm-detail" data-cat-detail-zone="${esc(catKey(account.id, 'out', item.id))}">
+    <div class="cm-detail-head">
+      <span>${esc(item.name)} · ${txs.length} 笔 · <b>${esc(models.fmtMoney(item.value))}</b></span>
+      <button class="link-btn" data-cat-close>收起 ✕</button>
+    </div>
+    <div class="list-card plain-list">${list}</div>
+  </div>`;
 }
 
 export function render(app) {
@@ -93,7 +114,7 @@ export function render(app) {
   const insight = models.generateInsight(data, m);
   const isCurrent = m === models.monthKey(models.todayStr());
 
-  // 各账户分类占比（只有支出的账户）
+  // 各账户分类占比（只有支出的账户）：点某个分类 → 卡片下方就地展开该类明细，不跳转
   const catGroups = categories.allAccountsCategoryStats(data, m).filter((g) => g.stats.out.total > 0);
   const catCards = catGroups.map(({ account, stats }) => {
     const items = stats.out.items;
@@ -101,25 +122,33 @@ export function render(app) {
       items.map((it) => ({ label: it.name, value: it.value, color: it.color })),
       { size: 96, thickness: 21 }
     );
-    const rows = items.slice(0, 4).map((it) => `
-      <div class="cm-row">
+    const rows = items.map((it) => {
+      const key = catKey(account.id, 'out', it.id);
+      const sel = view.cat === key;
+      return `
+      <button class="cm-row cat-row ${sel ? 'sel' : ''}" data-cat-detail="${esc(key)}"
+        data-acc="${esc(account.id)}" data-flow="out" data-cat-id="${esc(it.id)}" data-cat-name="${esc(it.name)}">
         <span class="legend-dot" style="background:${esc(it.color)}"></span>
         <span class="cm-cat">${esc(it.name)}</span>
         <span class="cm-val">${esc(models.fmtNum(it.value))}</span>
         <span class="cm-pct">${it.pct.toFixed(0)}%</span>
-      </div>`).join('');
+      </button>`;
+    }).join('');
+    const opened = items.find((it) => view.cat === catKey(account.id, 'out', it.id));
+    const detail = opened ? catDetailBlock(account, opened) : '';
     return `
-    <button class="card cat-mini-card" data-cat-acct="${esc(account.id)}">
-      <div class="cm-head">
+    <div class="card cat-mini-card">
+      <button class="cm-head" data-cat-acct="${esc(account.id)}">
         <span class="acct-ico sm" style="background:${esc(account.color)}1F">${esc(account.icon)}</span>
         <span class="cm-name">${esc(account.name)}</span>
         <span class="cm-total">${esc(models.fmtMoney(stats.out.total))}</span>
-      </div>
+      </button>
       <div class="cm-body">
         <div class="cm-donut">${small}</div>
         <div class="cm-legend">${rows}</div>
       </div>
-    </button>`;
+      ${detail}
+    </div>`;
   }).join('');
 
   return `
@@ -161,7 +190,7 @@ export function render(app) {
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>各账户分类占比</h2><span class="section-sub">点账户看该类明细</span></div>
+    <div class="section-head"><h2>各账户分类占比</h2><span class="section-sub">点分类就在下方展开明细</span></div>
     ${catCards || '<div class="card"><div class="empty-hint">本月还没有支出，先记一笔</div></div>'}
   </section>
 
@@ -216,12 +245,40 @@ export function bind(app) {
   document.querySelectorAll('[data-month-dir]').forEach((b) => {
     b.addEventListener('click', () => {
       const dir = Number(b.dataset.monthDir);
+      view.cat = null;
       setMonth(dir < 0 ? models.prevMonthKey(app.month) : models.nextMonthKey(app.month));
     });
   });
 
+  // 账户抬头 → 进账户页（保持原有入口）
   document.querySelectorAll('[data-cat-acct]').forEach((b) => {
     b.addEventListener('click', () => go(`account/${b.dataset.catAcct}`));
+  });
+
+  // 具体分类 → 本页就地展开该类明细，不跳转任何视图
+  document.querySelectorAll('[data-cat-detail]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const key = b.dataset.catDetail;
+      view.cat = view.cat === key ? null : key;
+      rerender({ keepScroll: true });
+      if (!view.cat) return;
+      const zone = document.querySelector(`[data-cat-detail-zone="${key}"]`);
+      if (!zone) return;
+      const rect = zone.getBoundingClientRect();
+      if (rect.top > window.innerHeight - 60) {
+        window.scrollTo({ top: window.scrollY + rect.top - 12, behavior: 'auto' });
+      }
+    });
+  });
+  document.querySelectorAll('[data-cat-close]').forEach((b) => {
+    b.addEventListener('click', (e) => { e.stopPropagation(); view.cat = null; rerender({ keepScroll: true }); });
+  });
+  document.querySelectorAll('[data-edit]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openEditModal(b.dataset.edit, () => rerender({ keepScroll: true }));
+    });
   });
 
   document.querySelectorAll('[data-income-open]').forEach((b) => {

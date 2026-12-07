@@ -725,18 +725,62 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   padding: 12px 14px;
   border: none;
 }
-.cat-mini-card:active { opacity: .8; }
-.cm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cm-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 2px 0;
+  background: transparent;
+  border: none;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cm-head:active { opacity: .7; }
 .cm-name { flex: 1; font-size: 13.5px; font-weight: 600; }
 .cm-total { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .cm-body { display: flex; align-items: center; gap: 14px; }
 .cm-donut svg { width: 96px; height: 96px; display: block; }
 .cm-donut { flex-shrink: 0; }
 .cm-legend { flex: 1; min-width: 0; }
-.cm-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2.5px 0; }
+.cm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  font-size: 12.5px;
+  padding: 3px 4px;
+  margin: 0 -4px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cm-row:active { background: rgba(118, 118, 128, .12); }
+.cm-row.sel { background: rgba(118, 118, 128, .16); }
 .cm-cat { flex: 1; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-val { font-variant-numeric: tabular-nums; font-weight: 600; }
 .cm-pct { color: var(--label-3); min-width: 30px; text-align: right; }
+
+/* 就地展开的分类明细 */
+.cm-detail { margin-top: 10px; padding-top: 9px; border-top: .5px solid var(--separator); }
+.cm-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--label-2);
+  margin-bottom: 2px;
+}
+.cm-detail-head b { font-variant-numeric: tabular-nums; }
+.plain-list { padding: 0; background: transparent; }
 
 /* 收入明细弹窗 */
 .inc-list { margin-top: 12px; max-height: 58vh; overflow-y: auto; }

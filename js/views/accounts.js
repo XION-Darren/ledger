@@ -9,7 +9,15 @@ import { app, go, toast, rerender, deleteTransaction, addTransaction, adjustBala
 import { openMonthPicker } from './home.js';
 import { openEditModal } from './edit.js';
 
-const state = { range: 'month', cat: null }; // 明细页筛选：range=month|all，cat={flow,id} 分类筛选
+const state = { range: 'month', cat: null }; // 明细页筛选：range=month|all，cat={accountId,month,flow,id,name} 分类筛选
+
+/** 当前生效的分类筛选：账户或月份对不上就视为没选（换账户/换月不会串条件） */
+function activeCat(accId, month) {
+  const c = state.cat;
+  if (!c) return null;
+  if (c.accountId !== accId || c.month !== month) return null;
+  return c;
+}
 
 /* ---------------- 账户列表 ---------------- */
 
@@ -78,9 +86,9 @@ function renderList(app) {
 
 /* ---------------- 分类占比区块 ---------------- */
 
-function catLegendRows(items, flow) {
+function catLegendRows(items, flow, cat) {
   return items.map((it) => {
-    const sel = state.cat && state.cat.id === it.id;
+    const sel = Boolean(cat && cat.flow === flow && cat.id === it.id);
     return `
     <button class="legend-row cat-row ${sel ? 'sel' : ''}" data-cat="${esc(it.id)}" data-cat-name="${esc(it.name)}" data-flow="${esc(flow)}">
       <span class="legend-dot" style="background:${esc(it.color)}"></span>
@@ -91,7 +99,7 @@ function catLegendRows(items, flow) {
   }).join('');
 }
 
-function catCard(items, total, flow, title, subLabel) {
+function catCard(items, total, flow, title, subLabel, cat) {
   const donutSvg = donut(
     items.map((it) => ({ label: it.name, value: it.value, color: it.color })),
     { size: 186, thickness: 40, centerLabel: models.fmtNum(total), centerSub: subLabel }
@@ -103,27 +111,27 @@ function catCard(items, total, flow, title, subLabel) {
       <span class="cat-total">${esc(models.fmtMoney(total))}</span>
     </div>
     <div class="donut-wrap">${donutSvg}</div>
-    <div class="legend cat-legend">${catLegendRows(items, flow)}</div>
+    <div class="legend cat-legend">${catLegendRows(items, flow, cat)}</div>
   </div>`;
 }
 
-function renderCategoryBlock(stats) {
+function renderCategoryBlock(stats, cat) {
   const blocks = [];
   if (stats.out.total > 0) {
     blocks.push(catCard(stats.out.items, stats.out.total, 'out',
-      stats.in.total > 0 ? '支出分类' : '分类占比', '本月支出'));
+      stats.in.total > 0 ? '支出分类' : '分类占比', '本月支出', cat));
   }
   if (stats.in.total > 0) {
-    blocks.push(catCard(stats.in.items, stats.in.total, 'in', '资金流入分类', '本月流入'));
+    blocks.push(catCard(stats.in.items, stats.in.total, 'in', '资金流入分类', '本月流入', cat));
   }
   if (!blocks.length) return '';
   const tip = '<div class="cat-tip">备注里写「#分类名」（如 #住宿费）可以强制归类；没命中的统一进「其它」</div>';
   return `
-  <section class="section">
+  <section class="section" id="acct-cat">
     <div class="section-head">
       <h2>分类占比</h2>
-      ${state.cat
-        ? `<button class="link-btn cat-clear" data-cat-clear>筛选中：${esc(state.cat.name)} ✕</button>`
+      ${cat
+        ? `<button class="link-btn cat-clear" data-cat-clear>筛选中：${esc(cat.name)} ✕</button>`
         : '<span class="section-sub">点分类可只看该类明细</span>'}
     </div>
     ${blocks.join('')}
@@ -174,7 +182,14 @@ function renderDetail(app) {
     };
   });
   if (state.range === 'month') entries = entries.filter((e) => models.monthKey(e.tx.date) === m);
-  if (state.cat) entries = entries.filter((e) => e.cat && e.cat.id === state.cat.id);
+  const filterCat = activeCat(accId, m);
+  if (filterCat) {
+    entries = entries.filter((e) => {
+      if (!e.cat) return false;
+      const flow = e.kind === 'expense' ? 'out' : 'in';
+      return flow === filterCat.flow && e.cat.id === filterCat.id;
+    });
+  }
 
   const rows = entries.length
     ? entries.map(({ tx, delta, kind, cat }) => {
@@ -199,10 +214,10 @@ function renderDetail(app) {
           <button class="tx-del" data-del="${esc(tx.id)}" data-kind="${esc(kind)}" aria-label="删除">✕</button>
         </div>`;
       }).join('')
-    : `<div class="empty-hint">${state.cat ? `「${esc(state.cat.name)}」下没有记录` : state.range === 'month' ? '本月该账户还没有记录' : '还没有记录'}</div>`;
+    : `<div class="empty-hint">${filterCat ? `「${esc(filterCat.name)}」下没有记录` : state.range === 'month' ? '本月该账户还没有记录' : '还没有记录'}</div>`;
 
   const catStats = categories.accountCategoryStats(data, accId, m);
-  const catBlock = renderCategoryBlock(catStats);
+  const catBlock = renderCategoryBlock(catStats, filterCat);
 
   return `
   <button class="back-line" data-goto="accounts">‹ 全部账户</button>
@@ -243,8 +258,13 @@ function renderDetail(app) {
 
   ${catBlock}
 
-  <section class="section">
-    <div class="section-head"><h2>账户明细</h2><span class="section-sub">${entries.length} 条</span></div>
+  <section class="section" id="acct-tx">
+    <div class="section-head">
+      <h2>账户明细</h2>
+      ${filterCat
+        ? `<button class="link-btn cat-clear" data-cat-clear>${esc(filterCat.name)} · ${entries.length} 条 ✕</button>`
+        : `<span class="section-sub">${entries.length} 条</span>`}
+    </div>
     <div class="card list-card">${rows}</div>
   </section>`;
 }
@@ -372,6 +392,20 @@ function openFundingModal(accId) {
   });
 }
 
+/**
+ * 切换分类筛选后重绘明细：不把人甩回页面顶部，
+ * 只在「账户明细」还在视口下方时，向下滚到它露出来（绝不会向上跳）。
+ */
+function refreshDetailKeepPlace() {
+  rerender({ keepScroll: true });
+  const sec = document.getElementById('acct-tx');
+  if (!sec) return;
+  const rect = sec.getBoundingClientRect();
+  if (rect.top > window.innerHeight - 96) {
+    window.scrollTo({ top: window.scrollY + rect.top - 12, behavior: 'auto' });
+  }
+}
+
 export function bind() {
   document.querySelectorAll('[data-goto]').forEach((b) => {
     b.addEventListener('click', () => go(b.dataset.goto));
@@ -394,14 +428,15 @@ export function bind() {
     b.addEventListener('click', () => {
       const id = b.dataset.cat;
       const flow = b.dataset.flow;
-      if (state.cat && state.cat.id === id) state.cat = null;           // 再点一次取消
-      else state.cat = { id, name: b.dataset.catName, flow };
+      const cur = activeCat(app.param, app.month);
+      if (cur && cur.id === id && cur.flow === flow) state.cat = null;   // 再点一次取消
+      else state.cat = { accountId: app.param, month: app.month, flow, id, name: b.dataset.catName };
       state.range = 'month';
-      rerender();
+      refreshDetailKeepPlace();
     });
   });
   document.querySelectorAll('[data-cat-clear]').forEach((b) => {
-    b.addEventListener('click', () => { state.cat = null; rerender(); });
+    b.addEventListener('click', () => { state.cat = null; refreshDetailKeepPlace(); });
   });
   document.querySelectorAll('[data-month-pick]').forEach((b) => {
     b.addEventListener('click', openMonthPicker);
@@ -426,7 +461,7 @@ export function bind() {
     b.addEventListener('click', () => openCalibrateModal(b.dataset.calibrate));
   });
   document.querySelectorAll('[data-edit]').forEach((b) => {
-    const open = (e) => { e.stopPropagation(); openEditModal(b.dataset.edit); };
+    const open = (e) => { e.stopPropagation(); openEditModal(b.dataset.edit, () => rerender({ keepScroll: true })); };
     b.addEventListener('click', open);
     b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e); } });
   });

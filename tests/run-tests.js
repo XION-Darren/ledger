@@ -813,4 +813,32 @@ test('分类汇总：理财账户流入与流出分开统计', () => {
   assert.equal(st.out.items[0].name, '应急医疗');
 });
 
+test('分类汇总：每个分类自带可展开的明细清单（统计页就地展开用）', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'e1', type: 'expense', date: '2026-03-03', amount: 800, accountId: 'travel', note: '如家酒店两晚' },
+    { id: 'e2', type: 'expense', date: '2026-03-04', amount: 200, accountId: 'travel', note: '住宿补差价' },
+    { id: 'e3', type: 'expense', date: '2026-03-05', amount: 300, accountId: 'travel', note: '打车去机场' },
+  ];
+  const st = cat.accountCategoryStats(data, 'travel', '2026-03');
+  const hotel = st.out.items.find((i) => i.name === '住宿费');
+  assert.equal(hotel.count, 2);
+  assert.equal(hotel.txs.length, 2, '分类里要带出原始记录，才能就地展开');
+  assert.equal(hotel.txs.reduce((s, x) => s + x.amount, 0), hotel.value, '明细金额合计 = 分类金额');
+  assert.deepEqual(hotel.txs.map((x) => x.tx.id).sort(), ['e1', 'e2']);
+});
+
+test('分类汇总：展开的明细不含别的账户/别的月份', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'e1', type: 'expense', date: '2026-03-03', amount: 800, accountId: 'travel', note: '如家酒店' },
+    { id: 'e2', type: 'expense', date: '2026-04-03', amount: 500, accountId: 'travel', note: '如家酒店' },
+    { id: 'e3', type: 'expense', date: '2026-03-03', amount: 100, accountId: 'life', note: '如家酒店' },
+  ];
+  const st = cat.accountCategoryStats(data, 'travel', '2026-03');
+  const hotel = st.out.items.find((i) => i.name === '住宿费');
+  assert.equal(hotel.txs.length, 1);
+  assert.equal(hotel.txs[0].tx.id, 'e1');
+});
+
 await runAll();

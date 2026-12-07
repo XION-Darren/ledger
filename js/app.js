@@ -202,9 +202,12 @@ export function go(route) {
   location.hash = `#/${route}`;
 }
 
-/** 重绘当前路由视图 */
-export function rerender() {
-  render();
+/**
+ * 重绘当前路由视图
+ * @param {{keepScroll?: boolean}} [opts] keepScroll=true 时不把人甩回页面顶部（局部筛选/展开用）
+ */
+export function rerender(opts = {}) {
+  render(Boolean(opts && opts.keepScroll));
 }
 
 export function el(html) {
