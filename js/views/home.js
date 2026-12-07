@@ -77,9 +77,11 @@ export function render(app) {
     <div class="hero-label">${isCur ? '本月结余' : '该月结余'}</div>
     <div class="hero-net ${st.net < 0 ? 'neg' : ''}">${esc(models.fmtMoney(st.net))}</div>
     <div class="hero-stats">
-      <div><span class="hs-label">收入</span><b>${esc(models.fmtMoney(st.income))}</b></div>
-      <div><span class="hs-label">支出</span><b>${esc(models.fmtMoney(st.expense))}</b></div>
-      <div><span class="hs-label">结余率</span><b>${st.income > 0 ? st.savingRate + '%' : '—'}</b></div>
+      <button class="hs-item hs-btn" data-income-open aria-label="查看收入明细">
+        <span class="hs-label">收入 ›</span><b>${esc(models.fmtMoney(st.income))}</b>
+      </button>
+      <div class="hs-item"><span class="hs-label">支出</span><b>${esc(models.fmtMoney(st.expense))}</b></div>
+      <div class="hs-item"><span class="hs-label">结余率</span><b>${st.income > 0 ? st.savingRate + '%' : '—'}</b></div>
     </div>
     <div class="hero-alloc">
       <div class="alloc-bar"><div class="alloc-bar-fill" style="width:${allocPct}%"></div></div>
@@ -138,6 +140,66 @@ export function openMonthPicker() {
   });
 }
 
+/** 某月收入明细弹窗：点首页「收入」或统计页「收入明细」打开 */
+export function openIncomeListModal(month) {
+  const m = month || app.month;
+  const data = app.data;
+  const list = (data.transactions || [])
+    .filter((t) => t.type === 'income' && models.monthKey(t.date) === m)
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
+  const total = models.round2(list.reduce((s, t) => s + models.round2(t.amount), 0));
+  const pendingSum = models.round2(list.reduce((s, t) => s + models.unallocatedOf(t), 0));
+
+  const rows = list.length
+    ? list.map((t) => {
+        const src = models.sourcesOf(data).find((s) => s.id === t.source) || {};
+        const un = models.unallocatedOf(t);
+        const sub = [t.date.slice(5), src.name || '收入', un > 0.005 ? `待分配 ${models.fmtMoney(un)}` : '已分配']
+          .filter(Boolean).join(' · ');
+        return `
+        <button class="inc-row" data-income-tx="${esc(t.id)}">
+          <span class="tx-icon">${esc(src.icon || '💰')}</span>
+          <span class="inc-main">
+            <span class="inc-note">${esc(t.note || src.name || '收入')}</span>
+            <span class="inc-sub ${un > 0.005 ? 'pending' : ''}">${esc(sub)}</span>
+          </span>
+          <span class="inc-amt">+${esc(models.fmtNum(t.amount))}</span>
+        </button>`;
+      }).join('')
+    : '<div class="empty-hint">该月还没有收入记录</div>';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-overlay';
+  wrap.innerHTML = `
+    <div class="modal-card">
+      <div class="modal-title">${esc(models.monthLabel(m))} 收入明细</div>
+      <div class="modal-sub">共 ${list.length} 笔 · 合计 ${esc(models.fmtMoney(total))}${pendingSum > 0.005 ? ` · 待分配 ${esc(models.fmtMoney(pendingSum))}` : ''}</div>
+      <div class="inc-list">${rows}</div>
+      <div class="inc-foot">点任意一笔可编辑（含重新分配）</div>
+      <div class="modal-actions">
+        <button class="btn outline" id="inc-close">关闭</button>
+        <button class="btn primary" id="inc-new">记收入</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+
+  const close = () => wrap.remove();
+  wrap.querySelector('#inc-close').addEventListener('click', close);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector('#inc-new').addEventListener('click', () => {
+    sessionStorage.setItem('ledger:preset', JSON.stringify({ type: 'income' }));
+    close();
+    go('entry');
+  });
+  wrap.querySelectorAll('[data-income-tx]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const id = b.dataset.incomeTx;
+      close();
+      openEditModal(id);
+    });
+  });
+}
+
 export function bind() {
   document.querySelectorAll('[data-goto]').forEach((b) => {
     b.addEventListener('click', () => go(b.dataset.goto));
@@ -153,6 +215,9 @@ export function bind() {
   });
   document.querySelectorAll('[data-alloc-tx]').forEach((b) => {
     b.addEventListener('click', () => openAllocateModal(b.dataset.allocTx));
+  });
+  document.querySelectorAll('[data-income-open]').forEach((b) => {
+    b.addEventListener('click', (e) => { e.stopPropagation(); openIncomeListModal(); });
   });
   document.querySelectorAll('[data-edit]').forEach((b) => {
     const open = (e) => { e.stopPropagation(); openEditModal(b.dataset.edit); };

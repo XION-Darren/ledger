@@ -147,7 +147,18 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   gap: 8px;
   padding-bottom: 14px;
 }
-.hero-stats > div { display: flex; flex-direction: column; gap: 1px; }
+.hero-stats > div, .hero-stats > .hs-item { display: flex; flex-direction: column; gap: 1px; }
+.hs-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.hs-btn:active { opacity: .7; }
+.hs-btn .hs-label { text-decoration: underline dotted rgba(255, 255, 255, .4); text-underline-offset: 3px; }
 .hs-label { font-size: 11.5px; color: rgba(255, 255, 255, .55); }
 .hero-stats b { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .hero-alloc { border-top: 1px solid rgba(255, 255, 255, .1); padding-top: 12px; }
@@ -682,6 +693,74 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 .legend-name { flex: 1; color: var(--label-2); }
 .legend-val { font-weight: 600; font-variant-numeric: tabular-nums; }
 .legend-pct { color: var(--label-3); font-size: 12px; min-width: 46px; text-align: right; }
+.legend-sub { font-size: 10.5px; color: var(--label-3); margin-left: 6px; font-weight: 400; }
+
+/* 分类占比（账户明细 / 统计页共用） */
+.cat-card { padding: 13px 16px 12px; margin-bottom: 10px; }
+.cat-head { display: flex; align-items: baseline; justify-content: space-between; }
+.cat-title { font-size: 13px; font-weight: 600; color: var(--label-2); }
+.cat-total { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cat-row {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-bottom: .5px solid var(--separator);
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+}
+.cat-row:last-child { border-bottom: none; }
+.cat-row.sel { background: rgba(118, 118, 128, .13); border-radius: 9px; border-bottom-color: transparent; }
+.cat-tip { font-size: 11.5px; color: var(--label-3); padding: 8px 4px 0; line-height: 1.55; }
+.cat-clear { font-size: 12.5px; }
+
+/* 统计页：各账户分类占比（小环 + 图例） */
+.cat-mini-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: none;
+}
+.cat-mini-card:active { opacity: .8; }
+.cm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cm-name { flex: 1; font-size: 13.5px; font-weight: 600; }
+.cm-total { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cm-body { display: flex; align-items: center; gap: 14px; }
+.cm-donut svg { width: 96px; height: 96px; display: block; }
+.cm-donut { flex-shrink: 0; }
+.cm-legend { flex: 1; min-width: 0; }
+.cm-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 2.5px 0; }
+.cm-cat { flex: 1; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.cm-pct { color: var(--label-3); min-width: 30px; text-align: right; }
+
+/* 收入明细弹窗 */
+.inc-list { margin-top: 12px; max-height: 58vh; overflow-y: auto; }
+.inc-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 0;
+  background: transparent;
+  border: none;
+  border-bottom: .5px solid var(--separator);
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+}
+.inc-row:last-child { border-bottom: none; }
+.inc-row:active { background: rgba(118, 118, 128, .1); }
+.inc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.inc-note { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inc-sub { font-size: 11.5px; color: var(--label-3); }
+.inc-sub.pending { color: var(--out-text); }
+.inc-amt { font-size: 14.5px; font-weight: 600; color: var(--in-text); font-variant-numeric: tabular-nums; }
+.inc-foot { font-size: 11.5px; color: var(--label-3); text-align: center; padding-top: 10px; }
 .trend-legend {
   display: flex;
   justify-content: center;

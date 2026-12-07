@@ -3,9 +3,10 @@
  */
 
 import * as models from '../models.js';
+import * as categories from '../categories.js';
 import { donut, bars, esc } from '../charts.js';
-import { app, rerender, toast, saveActualBalances, setMonth } from '../app.js';
-import { openMonthPicker } from './home.js';
+import { app, rerender, toast, saveActualBalances, setMonth, go } from '../app.js';
+import { openMonthPicker, openIncomeListModal } from './home.js';
 
 function legendRows(items, total, emptyText) {
   if (!items.length) return `<div class="empty-hint">${esc(emptyText)}</div>`;
@@ -92,6 +93,35 @@ export function render(app) {
   const insight = models.generateInsight(data, m);
   const isCurrent = m === models.monthKey(models.todayStr());
 
+  // 各账户分类占比（只有支出的账户）
+  const catGroups = categories.allAccountsCategoryStats(data, m).filter((g) => g.stats.out.total > 0);
+  const catCards = catGroups.map(({ account, stats }) => {
+    const items = stats.out.items;
+    const small = donut(
+      items.map((it) => ({ label: it.name, value: it.value, color: it.color })),
+      { size: 96, thickness: 21 }
+    );
+    const rows = items.slice(0, 4).map((it) => `
+      <div class="cm-row">
+        <span class="legend-dot" style="background:${esc(it.color)}"></span>
+        <span class="cm-cat">${esc(it.name)}</span>
+        <span class="cm-val">${esc(models.fmtNum(it.value))}</span>
+        <span class="cm-pct">${it.pct.toFixed(0)}%</span>
+      </div>`).join('');
+    return `
+    <button class="card cat-mini-card" data-cat-acct="${esc(account.id)}">
+      <div class="cm-head">
+        <span class="acct-ico sm" style="background:${esc(account.color)}1F">${esc(account.icon)}</span>
+        <span class="cm-name">${esc(account.name)}</span>
+        <span class="cm-total">${esc(models.fmtMoney(stats.out.total))}</span>
+      </div>
+      <div class="cm-body">
+        <div class="cm-donut">${small}</div>
+        <div class="cm-legend">${rows}</div>
+      </div>
+    </button>`;
+  }).join('');
+
   return `
   <div class="month-nav">
     <button class="icon-btn" data-month-dir="-1" aria-label="上一月">‹</button>
@@ -115,7 +145,7 @@ export function render(app) {
   </section>
 
   <section class="section">
-    <div class="section-head"><h2>收入构成</h2></div>
+    <div class="section-head"><h2>收入构成</h2><button class="link-btn" data-income-open>收入明细 ›</button></div>
     <div class="card chart-card">
       <div class="donut-wrap">${incomeDonut}</div>
       <div class="legend">${legendRows(incomeItems, st.income, '本月暂无收入')}</div>
@@ -128,6 +158,11 @@ export function render(app) {
       <div class="donut-wrap">${expenseDonut}</div>
       <div class="legend">${legendRows(expenseItems, st.expense, '本月暂无支出')}</div>
     </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>各账户分类占比</h2><span class="section-sub">点账户看该类明细</span></div>
+    ${catCards || '<div class="card"><div class="empty-hint">本月还没有支出，先记一笔</div></div>'}
   </section>
 
   <section class="section">
@@ -183,6 +218,14 @@ export function bind(app) {
       const dir = Number(b.dataset.monthDir);
       setMonth(dir < 0 ? models.prevMonthKey(app.month) : models.nextMonthKey(app.month));
     });
+  });
+
+  document.querySelectorAll('[data-cat-acct]').forEach((b) => {
+    b.addEventListener('click', () => go(`account/${b.dataset.catAcct}`));
+  });
+
+  document.querySelectorAll('[data-income-open]').forEach((b) => {
+    b.addEventListener('click', () => openIncomeListModal());
   });
 
   const saveActual = document.getElementById('save-actual');

@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import * as m from '../js/models.js';
+import * as cat from '../js/categories.js';
 
 let passed = 0;
 let failed = 0;
@@ -723,6 +724,93 @@ test('storage 数据仓库留空时回退代码仓库', async () => {
   await storage.save({ version: 2, transactions: [], meta: { updatedAt: 1 } });
   const info = await storage.testConnection();
   assert.equal(info.dataRepo, 'me/ledger');
+});
+
+/* ---------------- 账户分类（categories.js） ---------------- */
+
+test('归类：差旅账户五个分类都能命中', () => {
+  const c = (t) => cat.classifyText(t, 'travel').name;
+  assert.equal(c('南京到上海 高铁票'), '交通费');
+  assert.equal(c('如家酒店两晚'), '住宿费');
+  assert.equal(c('和客户吃饭'), '餐费');
+  assert.equal(c('请客户吃个饭'), '招待费');
+  assert.equal(c('打车去机场'), '交通费');
+});
+
+test('归类：生活 / 固支 / 愿望', () => {
+  assert.equal(cat.classifyText('山姆超市', 'life').name, '超市购物');
+  assert.equal(cat.classifyText('周末火锅', 'life').name, '餐饮外食');
+  assert.equal(cat.classifyText('电影票两张', 'life').name, '娱乐开销');
+  assert.equal(cat.classifyText('洗衣液+纸巾', 'life').name, '日用百货');
+  assert.equal(cat.classifyText('房贷月供', 'fixed').name, '房贷');
+  assert.equal(cat.classifyText('洗车', 'fixed').name, '车子');
+  assert.equal(cat.classifyText('电费', 'fixed').name, '水电燃');
+  assert.equal(cat.classifyText('话费充值', 'fixed').name, '话费');
+  assert.equal(cat.classifyText('物业费', 'fixed').name, '物业');
+  assert.equal(cat.classifyText('给老婆买外套', 'wish').name, '服饰美妆');
+  assert.equal(cat.classifyText('同事结婚随礼', 'wish').name, '礼物人情');
+  assert.equal(cat.classifyText('给爸妈买保健品', 'wish').name, '孝敬长辈');
+});
+
+test('归类：认不出来的一律进「其它」，且标记 matched=false', () => {
+  const r = cat.classifyText('随便买个东西', 'life');
+  assert.equal(r.name, '其它');
+  assert.equal(r.matched, false);
+  assert.equal(cat.classifyText('', 'travel').name, '其它');
+  assert.equal(cat.classifyText('x', 'not-an-account').name, '其它');
+});
+
+test('归类：备注里 #分类 / 【分类】 可强制指定', () => {
+  assert.equal(cat.classifyText('#住宿 出差三天', 'travel').name, '住宿费');
+  assert.equal(cat.classifyText('【交通费】杂七杂八', 'travel').name, '交通费');
+  // 显式标记优先于关键词
+  assert.equal(cat.classifyText('#招待费 吃饭', 'travel').name, '招待费');
+});
+
+test('归类：理财账户区分流入收益与流出亏损', () => {
+  assert.equal(cat.classifyText('股票收益到账', 'invest', 'in').name, '股票收益');
+  assert.equal(cat.classifyText('零钱通利息', 'invest', 'in').name, '储蓄收益');
+  assert.equal(cat.classifyText('股票亏损割肉', 'invest', 'out').name, '股票亏损');
+  assert.equal(cat.classifyText('医院挂号', 'invest', 'out').name, '应急医疗');
+  assert.equal(cat.classifyText('信用卡还款', 'invest', 'out').name, '还债');
+});
+
+test('分类汇总：金额、占比、条数正确，且只统计该账户', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'e1', type: 'expense', date: '2026-03-02', amount: 600, accountId: 'travel', note: '高铁票' },
+    { id: 'e2', type: 'expense', date: '2026-03-03', amount: 300, accountId: 'travel', note: '如家酒店' },
+    { id: 'e3', type: 'expense', date: '2026-03-04', amount: 100, accountId: 'travel', note: '没见过的东西' },
+    { id: 'e4', type: 'expense', date: '2026-03-05', amount: 999, accountId: 'life', note: '山姆超市' },
+    { id: 'e5', type: 'expense', date: '2026-04-01', amount: 77, accountId: 'travel', note: '打车' },
+  ];
+  const st = cat.accountCategoryStats(data, 'travel', '2026-03');
+  assert.equal(st.out.total, 1000);
+  assert.equal(st.out.items.length, 3);
+  const byName = Object.fromEntries(st.out.items.map((i) => [i.name, i]));
+  assert.equal(byName['交通费'].value, 600);
+  assert.equal(byName['住宿费'].value, 300);
+  assert.equal(byName['其它'].value, 100);
+  assert.equal(byName['交通费'].pct, 60);
+  assert.equal(byName['住宿费'].count, 1);
+
+  // 不传月份 = 全部历史
+  assert.equal(cat.accountCategoryStats(data, 'travel').out.total, 1077);
+});
+
+test('分类汇总：理财账户流入与流出分开统计', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'i1', type: 'income', date: '2026-03-05', amount: 5000, source: 'salary', note: '股票收益', allocations: [{ accountId: 'invest', amount: 2000 }] },
+    { id: 'f1', type: 'funding', date: '2026-03-06', amount: 30, note: '零钱通利息', allocations: [{ accountId: 'invest', amount: 30 }] },
+    { id: 'e1', type: 'expense', date: '2026-03-07', amount: 800, accountId: 'invest', note: '医院挂号' },
+  ];
+  const st = cat.accountCategoryStats(data, 'invest', '2026-03');
+  assert.equal(st.in.total, 2030);
+  assert.equal(st.out.total, 800);
+  assert.equal(st.in.items.find((i) => i.name === '股票收益').value, 2000);
+  assert.equal(st.in.items.find((i) => i.name === '储蓄收益').value, 30);
+  assert.equal(st.out.items[0].name, '应急医疗');
 });
 
 await runAll();
