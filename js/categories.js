@@ -5,8 +5,9 @@
  *   1. 每个账户一套自己的分类（账户是资金容器，分类是容器里的用途）
  *   2. 归类只看备注（note）：先看显式标记 #分类 / 【分类】，再看关键词打分
  *   3. 关键词按长度加权（"火花锅"比"餐"更可信），同分取靠前的分类
- *   4. 一个字都没命中 → 归「其它」，绝不瞎猜
- *   5. 净值类账户（理财）区分方向：流出=亏损/支出，流入=收益
+ *   4. 分类可带 exclude 排除词：命中的词若只是排除词的一部分（"充电" ⊂ "充电宝"）就不算命中
+ *   5. 一个字都没命中 → 归「其它」，绝不瞎猜
+ *   6. 净值类账户（理财）区分方向：流出=亏损/支出，流入=收益
  *
  * 颜色约定：收益/上涨用红（#FF3B30），亏损/下跌用绿（#34C759）—— 跟 A 股习惯一致。
  */
@@ -24,7 +25,8 @@ export const CATEGORY_SETS = {
       {
         id: 'travel_meal', name: '餐费', color: '#FF9500',
         keywords: ['餐费', '餐', '吃饭', '饭', '早餐', '午餐', '晚餐', '午饭', '晚饭', '夜宵',
-          '外卖', '食堂', '小吃', '面馆', '粉', '火锅', '烧烤', '快餐', '咖啡', '奶茶', '饮料', '酒水'],
+          '外卖', '食堂', '小吃', '面馆', '粉', '火锅', '烧烤', '快餐', '咖啡', '奶茶', '饮料', '酒水',
+          '水果', '水果店', '果切', '果盘'],
       },
       {
         id: 'travel_host', name: '招待费', color: '#FF3B30',
@@ -34,7 +36,10 @@ export const CATEGORY_SETS = {
         id: 'travel_traffic', name: '交通费', color: '#007AFF',
         keywords: ['交通', '打车', '出租车', '网约车', '滴滴', '高德', '地铁', '公交', '高铁', '动车',
           '火车', '车票', '机票', '飞机', '机场', '油费', '加油', '过路', '高速', '停车', '自驾',
-          'ETC', '违章', '租车', '摆渡'],
+          'ETC', '违章', '租车', '摆渡',
+          // 新能源车充电（"充电宝"是日用品，不算交通，用 exclude 挡掉）
+          '充电费', '充电桩', '充电站', '电车充电', '汽车充电', '新能源充电', '快充', '慢充', '充电'],
+        exclude: ['充电宝', '充电器', '充电线', '充电头'],
       },
       {
         id: 'travel_hotel', name: '住宿费', color: '#5856D6',
@@ -81,7 +86,8 @@ export const CATEGORY_SETS = {
       {
         id: 'fixed_car', name: '车子', color: '#007AFF',
         keywords: ['油费', '加油', '停车', '洗车', '保养', '车险', '年检', '违章', '过路',
-          '高速', 'ETC', '充电', '轮胎', '维修', '汽车', '车'],
+          '高速', 'ETC', '充电', '充电费', '充电桩', '轮胎', '维修', '汽车', '车'],
+        exclude: ['充电宝', '充电器', '充电线', '充电头'],
       },
       {
         id: 'fixed_utility', name: '水电燃', color: '#34C759',
@@ -200,6 +206,11 @@ function explicitPick(text, cats) {
   return null;
 }
 
+/** 排除词判定：命中的关键词若只是某个排除词的一部分（"充电" ⊂ "充电宝"），就不算命中 */
+function excludedHit(t, k, excls) {
+  return excls.some((e) => e.includes(k) && t.includes(e));
+}
+
 /** 按关键词给一条备注打分，返回分数最高的分类（都不命中返回 null） */
 function bestMatch(text, cats) {
   const t = norm(text);
@@ -208,12 +219,15 @@ function bestMatch(text, cats) {
   let bestScore = 0;
   for (const cat of cats) {
     if (isOther(cat)) continue;
+    const excls = (cat.exclude || []).map(norm).filter(Boolean);
     let score = 0;
     const nameKey = norm(cat.name);
     if (nameKey && t.includes(nameKey)) score = Math.max(score, 120);
     for (const kw of cat.keywords || []) {
       const k = norm(kw);
-      if (k && t.includes(k)) score = Math.max(score, 36 + k.length * 8);
+      if (!k || !t.includes(k)) continue;
+      if (excludedHit(t, k, excls)) continue;
+      score = Math.max(score, 36 + k.length * 8);
     }
     if (score > bestScore) {
       bestScore = score;

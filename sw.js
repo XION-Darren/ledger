@@ -10,7 +10,7 @@
  * 不拦截 api.github.com（跨域数据请求）与 data/ 目录。
  */
 
-const CACHE = 'ledger-cache-v11';
+const CACHE = 'ledger-cache-v12';
 const ASSETS = [
   './',
   './index.html',

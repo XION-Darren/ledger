@@ -737,6 +737,29 @@ test('归类：差旅账户五个分类都能命中', () => {
   assert.equal(c('打车去机场'), '交通费');
 });
 
+test('归类：差旅「充电费」算交通费（新能源车充电）', () => {
+  const c = (t) => cat.classifyText(t, 'travel');
+  assert.equal(c('充电费 120').name, '交通费');
+  assert.equal(c('充电桩充电').name, '交通费');
+  assert.equal(c('新能源车充电').name, '交通费');
+  assert.equal(c('服务区快充 60').name, '交通费');
+  assert.equal(c('充电费').matched, true, '不能只当成模糊描述');
+  // 充电宝是日用品，不能被「充电」误判成交通费
+  assert.equal(c('买了个充电宝').name, '其它');
+  assert.equal(c('充电器').name, '其它');
+  // 固支账户同理：充电费算车子，电费仍是水电燃
+  assert.equal(cat.classifyText('充电费', 'fixed').name, '车子');
+  assert.equal(cat.classifyText('充电宝', 'fixed').name, '其它');
+  assert.equal(cat.classifyText('电费', 'fixed').name, '水电燃');
+});
+
+test('归类：差旅「水果」算餐费', () => {
+  assert.equal(cat.classifyText('水果', 'travel').name, '餐费');
+  assert.equal(cat.classifyText('路边买水果 25', 'travel').name, '餐费');
+  assert.equal(cat.classifyText('水果店', 'travel').name, '餐费');
+  assert.equal(cat.classifyText('果切一盒', 'travel').name, '餐费');
+});
+
 test('归类：生活 / 固支 / 愿望', () => {
   assert.equal(cat.classifyText('山姆超市', 'life').name, '超市购物');
   assert.equal(cat.classifyText('周末火锅', 'life').name, '餐饮外食');
