@@ -366,7 +366,12 @@ export function pendingList(data, month) {
 
 export function normalizeAllocations(list) {
   return (list || [])
-    .map((a) => ({ accountId: a.accountId, amount: round2(a.amount) }))
+    .map((a) => {
+      const out = { accountId: a.accountId, amount: round2(a.amount) };
+      // 用户手动指定的分类（可选，如理财账户的「股票收益」）；不填就按备注自动归类
+      if (a.categoryId) out.categoryId = String(a.categoryId);
+      return out;
+    })
     .filter((a) => a.accountId && a.amount > 0);
 }
 

@@ -864,4 +864,49 @@ test('分类汇总：展开的明细不含别的账户/别的月份', () => {
   assert.equal(hotel.txs[0].tx.id, 'e1');
 });
 
+test('收入分配可手动指定分类：统计与明细都以它为准', () => {
+  const data = m.emptyLedger();
+  data.transactions = [
+    { id: 'i1', type: 'income', date: '2026-12-05', amount: 5000, source: 'salary', note: '12月工资',
+      allocations: [{ accountId: 'invest', amount: 2000, categoryId: 'invest_stock_gain' }] },
+    { id: 'i2', type: 'income', date: '2026-12-06', amount: 3000, source: 'side', note: '到账一笔',
+      allocations: [{ accountId: 'invest', amount: 3000 }] },
+  ];
+  const st = cat.accountCategoryStats(data, 'invest', '2026-12');
+  assert.equal(st.in.items.find((i) => i.name === '股票收益').value, 2000);
+  assert.equal(st.in.items.find((i) => i.name === '其它').value, 3000);
+  // 账户明细页与统计页同一口径
+  assert.equal(cat.classifyEntry('invest', data.transactions[0], 'in').name, '股票收益');
+  assert.equal(cat.classifyEntry('invest', data.transactions[1], 'in').name, '其它');
+  // 备注命中关键词时，不指定分类也能归对
+  data.transactions[1].note = '零钱通利息';
+  assert.equal(cat.classifyEntry('invest', data.transactions[1], 'in').name, '储蓄收益');
+});
+
+test('手动分类：id 不存在时回落到按备注自动归类', () => {
+  const data = m.emptyLedger();
+  const tx = { id: 'i1', type: 'income', date: '2026-12-05', amount: 100, source: 'salary', note: '股票收益到账',
+    allocations: [{ accountId: 'invest', amount: 100, categoryId: 'not-exist' }] };
+  assert.equal(cat.classifyEntry('invest', tx, 'in').name, '股票收益');
+  const st = cat.accountCategoryStats({ ...data, transactions: [tx] }, 'invest', '2026-12');
+  assert.equal(st.in.total, 100);
+});
+
+test('classifyText 支持强制分类（第四参数）', () => {
+  assert.equal(cat.classifyText('随便写点什么', 'invest', 'in', 'invest_future_gain').name, '期货收益');
+  assert.equal(cat.classifyText('随便写点什么', 'invest', 'in', 'nope').name, '其它');
+  // 没传就还是按备注走
+  assert.equal(cat.classifyText('零钱通利息', 'invest', 'in').name, '储蓄收益');
+});
+
+test('分配归一化保留手动分类，空值丢弃', () => {
+  assert.deepEqual(
+    m.normalizeAllocations([
+      { accountId: 'invest', amount: 100, categoryId: 'invest_stock_gain' },
+      { accountId: 'life', amount: 50, categoryId: '' },
+    ]),
+    [{ accountId: 'invest', amount: 100, categoryId: 'invest_stock_gain' }, { accountId: 'life', amount: 50 }]
+  );
+});
+
 await runAll();

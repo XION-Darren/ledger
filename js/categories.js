@@ -248,11 +248,16 @@ function fallbackCat(cats, flow) {
  * @param {string} text 备注
  * @param {string} accId 账户 id
  * @param {'out'|'in'} flow 资金方向
+ * @param {string} [forcedId] 手动指定的分类 id（用户在这笔记录上选过分类时优先用它）
  * @returns {{id,name,color,matched:boolean}} 分类（含是否命中关键词）
  */
-export function classifyText(text, accId, flow = 'out') {
+export function classifyText(text, accId, flow = 'out', forcedId) {
   const cats = catsOf(accId, flow);
   if (!cats.length) return { id: 'other', name: '其它', color: OTHER_COLOR, matched: false };
+  if (forcedId) {
+    const forced = cats.find((c) => c.id === forcedId);
+    if (forced) return { ...forced, matched: true, forced: true };
+  }
   const explicit = explicitPick(text, cats);
   if (explicit) return { ...explicit, matched: true };
   const hit = bestMatch(text, cats);
@@ -275,10 +280,10 @@ export function accountCategoryStats(data, accId, month) {
   const buckets = { out: new Map(), in: new Map() };
   const acc = accountMap(data)[accId];
 
-  const add = (flow, tx, amount) => {
+  const add = (flow, tx, amount, forcedId) => {
     const cats = catsOf(accId, flow);
     if (!cats.length) return;
-    const cat = classifyText(tx.note, accId, flow);
+    const cat = classifyText(tx.note, accId, flow, forcedId);
     const b = buckets[flow].get(cat.id) || { cat, value: 0, count: 0, txs: [] };
     b.value = round2(b.value + amount);
     b.count += 1;
@@ -293,7 +298,7 @@ export function accountCategoryStats(data, accId, month) {
     } else if (tx.type === 'income' || tx.type === 'funding') {
       const al = (tx.allocations || []).find((a) => a.accountId === accId);
       const v = al ? round2(al.amount) : 0;
-      if (v > 0) add('in', tx, v);
+      if (v > 0) add('in', tx, v, al.categoryId);
     }
   }
 
@@ -319,9 +324,10 @@ export function accountCategoryStats(data, accId, month) {
   };
 }
 
-/** 给账户明细页筛选用：这条记录的归类 */
+/** 给账户明细页筛选用：这条记录的归类（收入分配上手动指定过分类的话优先用它） */
 export function classifyEntry(accId, tx, flow) {
-  return classifyText(tx.note, accId, flow);
+  const al = (tx.allocations || []).find((a) => a.accountId === accId);
+  return classifyText(tx.note, accId, flow, al && al.categoryId);
 }
 
 /** 全账户分类汇总（统计页用）：只统计支出，按账户分组 */

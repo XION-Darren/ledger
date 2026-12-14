@@ -87,13 +87,13 @@ export function deleteTransaction(id) {
 }
 
 /** 给一笔收入重新分配 */
-export function allocateIncome(id, allocations) {
+export function allocateIncome(id, allocations, extra = {}) {
   const list = models.normalizeAllocations(allocations);
   const total = models.allocTotal(list);
   const tx = app.data.transactions.find((t) => t.id === id);
   if (!tx) throw new Error('记录不存在');
   if (total > models.round2(tx.amount) + 0.005) throw new Error('分配总额不能超过收入金额');
-  return updateTransaction(id, { allocations: list });
+  return updateTransaction(id, { allocations: list, ...extra });
 }
 
 /** 保存某月实际余额（账实核对） */

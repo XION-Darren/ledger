@@ -574,6 +574,29 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
   font-variant-numeric: tabular-nums;
   padding: 3px 0;
 }
+/* 收入分配时手动指定账户内分类（仅对有分类的账户显示，如理财） */
+.alloc-cat-pick { margin: 10px 0 2px; }
+.acp-label { display: block; font-size: 11.5px; color: var(--label-3); margin-bottom: 6px; }
+.alloc-cat-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 0 8px 38px;
+  margin-top: -2px;
+  font-size: 11.5px;
+  color: var(--label-3);
+}
+.alloc-cat-line select {
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--label);
+  background: rgba(118, 118, 128, .10);
+  border: none;
+  border-radius: 8px;
+  padding: 5px 8px;
+  max-width: 56%;
+}
 .alloc-sum {
   display: flex;
   justify-content: space-between;

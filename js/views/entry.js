@@ -3,6 +3,7 @@
  */
 
 import * as models from '../models.js';
+import * as categories from '../categories.js';
 import { esc } from '../charts.js';
 import { app, addTransaction, go, toast } from '../app.js';
 
@@ -15,6 +16,7 @@ const state = {
   payMethod: models.DEFAULT_PAY_METHODS[0],
   source: models.DEFAULT_INCOME_SOURCES[0].id,
   alloc: {},        // { accountId: '1500' }
+  allocCat: {},     // { accountId: 'invest_stock_gain' } 手动指定的账户内分类
   allocTouched: false,
 };
 
@@ -33,10 +35,25 @@ function resetState(data) {
   state.payMethod = models.payMethodsOf(data)[0];
   state.source = models.sourcesOf(data)[0].id;
   state.alloc = {};
+  state.allocCat = {};
   state.allocTouched = false;
 }
 
 /* ---------------- 分配区 ---------------- */
+
+/** 有分类的账户（如理财）给一个「算哪一类」的下拉，不填就按备注自动归类 */
+function allocCatLine(a) {
+  const cats = categories.catsOf(a.id, 'in');
+  if (!cats.length) return '';
+  return `
+    <div class="alloc-cat-line">
+      <span>这笔钱算哪一类</span>
+      <select data-cat-for="${esc(a.id)}" aria-label="${esc(a.name)}的分类">
+        <option value="">自动（按备注）</option>
+        ${cats.map((c) => `<option value="${esc(c.id)}"${state.allocCat[a.id] === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
+      </select>
+    </div>`;
+}
 
 function allocRows(data) {
   return models.accountsOf(data).map((a) => `
@@ -45,7 +62,8 @@ function allocRows(data) {
       <span class="alloc-name">${esc(a.name)}<span class="alloc-hint">${a.budget > 0 ? `预算 ${models.fmtNum(a.budget)}` : '剩余全放这里'}</span></span>
       <input type="number" inputmode="decimal" min="0" step="0.01" placeholder="0"
         data-alloc="${esc(a.id)}" value="${state.alloc[a.id] !== undefined ? esc(state.alloc[a.id]) : ''}">
-    </label>`).join('');
+    </label>
+    ${allocCatLine(a)}`).join('');
 }
 
 function allocSummary(data) {
@@ -275,6 +293,11 @@ export function bind(app) {
     });
   });
 
+  // 账户内分类（理财这类有流入分类的账户才有）
+  document.querySelectorAll('[data-cat-for]').forEach((s) => {
+    s.addEventListener('change', () => { state.allocCat[s.dataset.catFor] = s.value; });
+  });
+
   const autoBtn = document.getElementById('entry-auto');
   if (autoBtn) {
     autoBtn.addEventListener('click', () => {
@@ -311,7 +334,11 @@ export function bind(app) {
     const isIncome = state.type === 'income';
     const allocations = isIncome
       ? models.accountsOf(app.data)
-          .map((a) => ({ accountId: a.id, amount: models.round2(parseFloat(state.alloc[a.id])) }))
+          .map((a) => {
+            const item = { accountId: a.id, amount: models.round2(parseFloat(state.alloc[a.id])) };
+            if (state.allocCat[a.id]) item.categoryId = state.allocCat[a.id];
+            return item;
+          })
           .filter((a) => a.amount > 0)
       : [];
     if (isIncome && models.allocTotal(allocations) > amount + 0.005) {

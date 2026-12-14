@@ -2,12 +2,14 @@
  * views/edit.js — 记录编辑弹窗（首页 / 账户明细共用）
  *
  * 支出：金额、账户、支付方式、日期、备注
- * 收入：金额、来源、日期、备注、分配到账户（可改分配，不填即待分配）
+ * 收入：金额、来源、日期、备注、分配到账户（可改分配，不填即待分配），
+ *       以及分配到的账户里「算哪一类」（仅对有分类的账户显示，如理财的股票/期货/储蓄收益）
  * 注资：金额、账户、日期、备注
  * 余额校准：差额（可负）、账户、日期、备注
  */
 
 import * as models from '../models.js';
+import * as categories from '../categories.js';
 import { esc } from '../charts.js';
 import { app, toast, rerender, editTransaction, deleteTransaction } from '../app.js';
 
@@ -43,6 +45,10 @@ export function openEditModal(txId, onDone) {
   let selSource = tx.source || (sources[0] || {}).id;
   let selPay = tx.payMethod || pays[0];
   const initAlloc = Object.fromEntries((tx.allocations || []).map((a) => [a.accountId, a.amount]));
+  // 手动指定过的分类（理财这类有流入分类的账户才有）
+  const initCat = Object.fromEntries(
+    (tx.allocations || []).filter((a) => a.categoryId).map((a) => [a.accountId, a.categoryId])
+  );
 
   /* -------- 各区块 -------- */
 
@@ -70,6 +76,19 @@ export function openEditModal(txId, onDone) {
       </div>
     </div>` : '';
 
+  const catLine = (a) => {
+    const cats = categories.catsOf(a.id, 'in');
+    if (!cats.length) return '';
+    return `
+      <div class="alloc-cat-line">
+        <span>这笔钱算哪一类</span>
+        <select data-cat-for="${esc(a.id)}" aria-label="${esc(a.name)}的分类">
+          <option value="">自动（按备注）</option>
+          ${cats.map((c) => `<option value="${esc(c.id)}"${initCat[a.id] === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>`;
+  };
+
   const allocBlock = isIncome ? `
     <div class="alloc-card" style="padding:0;margin-top:10px">
       <div class="alloc-head">
@@ -83,10 +102,11 @@ export function openEditModal(txId, onDone) {
             <span class="alloc-name">${esc(a.name)}<span class="alloc-hint">${a.budget > 0 ? `预算 ${models.fmtNum(a.budget)}` : '剩余全放这里'}</span></span>
             <input type="number" inputmode="decimal" min="0" step="0.01" placeholder="0"
               data-alloc="${esc(a.id)}" value="${initAlloc[a.id] !== undefined ? esc(initAlloc[a.id]) : ''}">
-          </label>`).join('')}
+          </label>
+          ${catLine(a)}`).join('')}
       </div>
       <div class="alloc-sum" id="edit-alloc-sum"></div>
-      <div class="alloc-tip">不填就是「待分配」，之后在首页点这笔收入再分配</div>
+      <div class="alloc-tip">不填就是「待分配」，之后在首页点这笔收入再分配；有分类的账户（如理财）可以在这里直接指定算哪一类，不选就按备注自动归类</div>
     </div>` : '';
 
   const amountLabel = isAdjust ? '差额（正=补上，负=扣掉）' : '金额';
@@ -135,7 +155,12 @@ export function openEditModal(txId, onDone) {
 
   function readAlloc() {
     return allocInputs
-      .map((i) => ({ accountId: i.dataset.alloc, amount: models.round2(parseFloat(i.value)) }))
+      .map((i) => {
+        const item = { accountId: i.dataset.alloc, amount: models.round2(parseFloat(i.value)) };
+        const sel = wrap.querySelector(`[data-cat-for="${i.dataset.alloc}"]`);
+        if (sel && sel.value) item.categoryId = sel.value;
+        return item;
+      })
       .filter((a) => a.amount > 0);
   }
   function refreshSum() {

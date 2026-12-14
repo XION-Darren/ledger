@@ -3,6 +3,7 @@
  */
 
 import * as models from '../models.js';
+import * as categories from '../categories.js';
 import { esc } from '../charts.js';
 import { app, allocateIncome, toast, rerender } from '../app.js';
 
@@ -16,8 +17,26 @@ export function openAllocateModal(txId, onDone) {
   if (!tx) return;
 
   const accs = models.accountsOf(app.data);
+  const sources = models.sourcesOf(app.data);
+  let selSource = tx.source || (sources[0] || {}).id;
   // 只回显已经存在的分配，不预填方案：分配是用户决定的，不是系统猜的
   const initial = Object.fromEntries((tx.allocations || []).map((a) => [a.accountId, a.amount]));
+  const initCat = Object.fromEntries(
+    (tx.allocations || []).filter((a) => a.categoryId).map((a) => [a.accountId, a.categoryId])
+  );
+
+  const catLine = (a) => {
+    const cats = categories.catsOf(a.id, 'in');
+    if (!cats.length) return '';
+    return `
+      <div class="alloc-cat-line">
+        <span>这笔钱算哪一类</span>
+        <select data-cat-for="${esc(a.id)}" aria-label="${esc(a.name)}的分类">
+          <option value="">自动（按备注）</option>
+          ${cats.map((c) => `<option value="${esc(c.id)}"${initCat[a.id] === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>`;
+  };
 
   const rows = accs.map((a) => `
     <label class="alloc-row">
@@ -25,7 +44,8 @@ export function openAllocateModal(txId, onDone) {
       <span class="alloc-name">${esc(a.name)}<span class="alloc-hint">${esc(a.bank || '')}${a.budget > 0 ? ` · 预算 ${models.fmtNum(a.budget)}` : ''}</span></span>
       <input type="number" inputmode="decimal" min="0" step="0.01" placeholder="0"
         data-alloc="${esc(a.id)}" value="${initial[a.id] !== undefined ? esc(initial[a.id]) : ''}">
-    </label>`).join('');
+    </label>
+    ${catLine(a)}`).join('');
 
   const wrap = document.createElement('div');
   wrap.className = 'modal-overlay';
@@ -34,6 +54,12 @@ export function openAllocateModal(txId, onDone) {
     <div class="modal-card">
       <div class="modal-title">分配到账户</div>
       <div class="modal-sub">收入 ${esc(models.fmtMoney(tx.amount))} · ${esc(tx.date)}${tx.note ? ' · ' + esc(tx.note) : ''}</div>
+      <div class="alloc-cat-pick">
+        <span class="acp-label">收入分类</span>
+        <div class="chip-row">
+          ${sources.map((s) => `<button type="button" class="chip ${selSource === s.id ? 'sel' : ''}" data-src="${esc(s.id)}">${esc(s.icon)} ${esc(s.name)}</button>`).join('')}
+        </div>
+      </div>
       <div class="alloc-list">${rows}</div>
       <div class="alloc-tools">
         <button class="btn outline small" id="alloc-auto">按预算填充</button>
@@ -56,7 +82,12 @@ export function openAllocateModal(txId, onDone) {
 
   function read() {
     const list = inputs
-      .map((i) => ({ accountId: i.dataset.alloc, amount: models.round2(parseFloat(i.value)) }))
+      .map((i) => {
+        const item = { accountId: i.dataset.alloc, amount: models.round2(parseFloat(i.value)) };
+        const sel = wrap.querySelector(`[data-cat-for="${i.dataset.alloc}"]`);
+        if (sel && sel.value) item.categoryId = sel.value;
+        return item;
+      })
       .filter((a) => a.amount > 0);
     return list;
   }
@@ -94,6 +125,12 @@ export function openAllocateModal(txId, onDone) {
 
   wrap.querySelector('#alloc-cancel').addEventListener('click', close);
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelectorAll('[data-src]').forEach((b) => {
+    b.addEventListener('click', () => {
+      selSource = b.dataset.src;
+      wrap.querySelectorAll('[data-src]').forEach((c) => c.classList.toggle('sel', c === b));
+    });
+  });
 
   wrap.querySelector('#alloc-save').addEventListener('click', async () => {
     const list = read();
@@ -101,7 +138,7 @@ export function openAllocateModal(txId, onDone) {
       return toast('分配总额超过了收入金额', 'err');
     }
     try {
-      await allocateIncome(tx.id, list);
+      await allocateIncome(tx.id, list, { source: selSource });
       close();
       const un = models.round2(tx.amount - models.allocTotal(list));
       toast(un > 0.005 ? `已分配 ${models.fmtMoney(models.allocTotal(list))}，还剩 ${models.fmtMoney(un)} 待分配` : '分配完成');
