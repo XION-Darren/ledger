@@ -24,25 +24,31 @@ const ROUTES = {
 
 export const app = {
   data: null,        // 当前账本
-  sha: null,         // 远端文件 sha
+  syncing: false,
+  conflict: false,
+  syncError: '',
+  connecting: false,
   pending: false,    // 是否有未推送的本地修改
   connected: false,  // 是否已配置 GitHub
   current: 'home',
   param: null,       // 路由参数（如 account/life 里的 life）
   month: models.monthKey(models.todayStr()), // 当前查看的月份（首页/账户/统计共用）
-  _toastTimer: null,
 };
 
 /* ---------------- 数据操作（共享） ---------------- */
 
 export async function persist(updateFn) {
-  updateFn(app.data);
-  app.data.meta = { ...(app.data.meta || {}), updatedAt: Date.now() };
-  const r = await storage.save(app.data, app.sha);
-  app.pending = !r.ok;
-  if (r.ok && r.sha) app.sha = r.sha;
+  if (app.connecting) throw new Error('正在切换账本，请稍后再保存');
+  // 写入成功后才切换界面数据，避免空间不足时出现未保存的“幽灵记录”。
+  const next = { ...app.data, transactions: [...app.data.transactions], balances: { ...app.data.balances } };
+  updateFn(next);
+  next.meta = { ...next.meta, updatedAt: Math.max(Date.now(), (app.data.meta?.updatedAt || 0) + 1) };
+  storage.stage(next);
+  app.data = next;
+  app.pending = app.connected;
+  if (app.connected && !app.conflict) scheduleSync(350);
   updateSyncBadge();
-  return r;
+  return { ok: true, local: true };
 }
 
 export function addTransaction(raw) {
@@ -176,8 +182,18 @@ export function updateSyncBadge() {
     return;
   }
   el.hidden = false;
-  el.textContent = app.pending ? '待同步' : '已同步';
-  el.className = `sync-badge ${app.pending ? 'pending' : 'ok'}`;
+  const label = app.conflict ? '同步冲突' : app.syncing ? '同步中' : app.pending ? '待同步' : '已同步';
+  const waiting = app.pending || app.syncing || app.conflict;
+  el.textContent = label;
+  el.className = 'sync-badge ' + (waiting ? 'pending' : 'ok');
+  el.title = app.syncError;
+  const status = document.getElementById('sync-status');
+  if (status) {
+    status.textContent = app.syncError || label;
+    status.className = waiting ? 'negative' : 'positive';
+  }
+  const options = document.getElementById('sync-conflict');
+  if (options) options.hidden = !app.conflict;
 }
 
 export function toast(msg, kind = 'ok') {
@@ -191,8 +207,7 @@ export function toast(msg, kind = 'ok') {
   el.className = `toast ${kind}`;
   el.textContent = msg;
   box.appendChild(el);
-  clearTimeout(app._toastTimer);
-  app._toastTimer = setTimeout(() => {
+  setTimeout(() => {
     el.classList.add('out');
     setTimeout(() => el.remove(), 200);
   }, 2200);
@@ -254,82 +269,95 @@ function bindNav() {
   });
 }
 
-/** 给 Promise 加超时，避免弱网下无限等待 */
-function withTimeout(promise, ms, label = '网络超时') {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(label)), ms);
-    promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); }
-    );
-  });
+// 每次只运行一个同步任务。短时间连续记账只上传最后一份完整快照。
+let task;
+let timer;
+let failures = 0;
+
+function scheduleSync(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(syncNow, delay);
 }
 
-/**
- * 后台静默同步：首屏已经用本地缓存画完了，这里只负责把远端的新数据追上来。
- * 期间用户如果记了账（updatedAt 变了）就放弃覆盖，避免把刚记的记录冲掉。
- */
-async function syncInBackground() {
-  const stamp = app.data.meta?.updatedAt || 0;
+export function syncNow() {
+  if (task) return task;
+  if (!app.connected || app.connecting) return Promise.resolve(false);
+  clearTimeout(timer);
+  app.syncing = true;
+  app.syncError = '';
+  updateSyncBadge();
+  task = runSync().finally(() => {
+    task = null;
+    app.syncing = false;
+    updateSyncBadge();
+  });
+  return task;
+}
+
+async function runSync() {
   try {
-    const r = await withTimeout(storage.sync(), 15000);
-    if (!r.data) return;
-    // 用户已经产生了新操作 → 保留本地，并把本地写回缓存（storage.sync 可能覆盖过）
-    if ((app.data.meta?.updatedAt || 0) !== stamp) {
-      storage.saveLocal(app.data);
-      return;
+    const result = await storage.sync();
+    if (result.source === 'remote') {
+      app.data = models.migrateLedger(result.data);
+      // 不重建正在输入的表单。
+      if (app.current !== 'entry' && app.current !== 'settings' &&
+          !document.querySelector('.modal-overlay, #main input:focus')) render(true);
     }
-    const next = models.migrateLedger(r.data);
-    app.sha = r.sha;
-    const nextStamp = next.meta?.updatedAt || 0;
-    if (nextStamp > stamp) {
-      app.data = next;
-      app.pending = false;
-      render(true); // 保留滚动位置，别把正在看的列表弹回顶部
-    }
-    updateSyncBadge();
-  } catch (e) {
-    console.warn('后台同步失败', e);
+    app.pending = !!storage.state.dirty;
+    app.conflict = false;
+    failures = 0;
+    return !app.pending;
+  } catch (err) {
+    clearTimeout(timer);
     app.pending = true;
-    updateSyncBadge();
+    app.conflict = !!err.conflict;
+    app.syncError = err.message;
+    const transient = !err.stale && !err.conflict &&
+      (!err.status || err.status >= 500 || [408, 429].includes(err.status));
+    if (transient && failures < 5) scheduleSync([3000, 10000, 30000, 60000, 120000][failures++]);
+    return false;
   }
+}
+
+export function cancelRetry() {
+  clearTimeout(timer);
+  failures = 0;
 }
 
 export async function boot() {
   app.connected = storage.isConfigured();
-  const local = storage.loadLocal();
-
-  // ① 先用本地缓存立刻出首屏（有缓存时 0 网络等待）
+  let local;
+  try {
+    local = storage.loadLocal();
+  } catch {
+    document.getElementById('main').innerHTML = '<div class="card error-card">无法读取本机账本，已暂停同步以保护数据。请保留浏览器缓存，检查存储权限。</div>';
+    return;
+  }
   app.data = models.migrateLedger(local);
-  // 迁移/默认标签补齐的结果回写缓存，避免每次启动重算、也避免用户删过的标签又被补回来
-  if (local) storage.saveLocal(app.data);
+  app.pending = app.connected;
+  if (local && !storage.state.repo) {
+    try {
+      storage.saveLocal(app.data);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
   window.addEventListener('hashchange', () => render());
   bindNav();
   render();
-
+  window.addEventListener('online', () => {
+    if (app.connected && app.pending && !app.conflict) syncNow();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (app.connected && app.pending && !app.conflict && !app.syncing) syncNow();
+  });
   if (!app.connected) return;
-
-  // ② 本地没有数据（首次安装 / 清过缓存）：必须等远端，否则空账本会把它覆盖掉
   if (!local) {
     const main = document.getElementById('main');
-    if (main) main.innerHTML = '<div class="card boot-tip">首次加载，正在同步数据…</div>';
-    try {
-      const r = await withTimeout(storage.sync(), 15000);
-      if (r.data) {
-        app.data = models.migrateLedger(r.data);
-        app.sha = r.sha;
-        app.pending = false;
-      } else {
-        app.pending = true;
-      }
-    } catch (e) {
-      console.warn('首次同步失败', e);
-      app.pending = true;
-    }
-    render();
-    return;
+    main.innerHTML = '<div class="card boot-tip">首次加载，正在同步数据…</div>';
+    await syncNow();
+    if (main.querySelector('.boot-tip')) render();
+  } else {
+    syncNow();
   }
-
-  // ③ 有本地缓存：后台慢慢同步，不挡首屏
-  syncInBackground();
 }

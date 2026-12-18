@@ -40,11 +40,28 @@ function catDetailBlock(account, item) {
   </div>`;
 }
 
+// 保存和拉取均替换账本对象，只保留最近一次报表的计算结果。
+let cached;
+function report(data, m) {
+  if (cached?.data === data && cached.month === m) return cached;
+  const months = new Map();
+  function stats(ledger, key) {
+    if (!months.has(key)) months.set(key, models.monthStats(ledger, key));
+    return months.get(key);
+  }
+  return cached = {
+    data, month: m, stats,
+    rc: models.reconcile(data, m, stats),
+    insight: models.generateInsight(data, m, stats),
+    catGroups: categories.allAccountsCategoryStats(data, m).filter((g) => g.stats.out.total > 0),
+  };
+}
+
 export function render(app) {
   const data = app.data;
   const m = app.month;
-  const st = models.monthStats(data, m);
-  const rc = models.reconcile(data, m);
+  const { stats, rc, insight, catGroups } = report(data, m);
+  const st = rc.stats;
 
   // 收入构成
   const incomeItems = models.sourcesOf(data)
@@ -70,7 +87,7 @@ export function render(app) {
   for (let i = 5; i >= 0; i--) {
     let key = m;
     for (let k = 0; k < i; k++) key = models.prevMonthKey(key);
-    const s = models.monthStats(data, key);
+    const s = stats(data, key);
     months6.push({ label: `${Number(key.slice(5))}月`, income: s.income, expense: s.expense });
   }
 
@@ -111,11 +128,9 @@ export function render(app) {
       <span class="actual-diff ${r.diff === null ? '' : Math.abs(r.diff) < 0.01 ? 'positive' : 'negative'}">${r.diff === null ? '—' : (r.diff > 0 ? '+' : '') + models.fmtNum(r.diff)}</span>
     </div>`).join('');
 
-  const insight = models.generateInsight(data, m);
   const isCurrent = m === models.monthKey(models.todayStr());
 
   // 各账户分类占比（只有支出的账户）：点某个分类 → 卡片下方就地展开该类明细，不跳转
-  const catGroups = categories.allAccountsCategoryStats(data, m).filter((g) => g.stats.out.total > 0);
   const catCards = catGroups.map(({ account, stats }) => {
     const items = stats.out.items;
     const small = donut(

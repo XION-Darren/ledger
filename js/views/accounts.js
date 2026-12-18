@@ -141,9 +141,10 @@ function renderCategoryBlock(stats, cat) {
 
 /* ---------------- 账户明细 ---------------- */
 
-function detailEntries(data, accId) {
+function detailEntries(data, accId, month) {
   const list = [];
   for (const t of data.transactions || []) {
+    if (month && models.monthKey(t.date) !== month) continue;
     if (t.type === 'expense') {
       if (t.accountId === accId) list.push({ tx: t, delta: -models.round2(t.amount), kind: 'expense' });
     } else if (t.type === 'adjust') {
@@ -172,7 +173,7 @@ function renderDetail(app) {
   const used = row.budget > 0 ? Math.min(100, (row.outflow / row.budget) * 100) : null;
   const over = row.budget > 0 && row.outflow > row.budget;
 
-  let entries = detailEntries(data, accId).map((e) => {
+  let entries = detailEntries(data, accId, state.range === 'month' ? m : null).map((e) => {
     const flow = e.kind === 'expense' ? 'out' : 'in';
     // 该账户在这个方向上有分类表才显示分类标签（否则收入分配进账户时会出现无意义的「其它」）
     const hasCats = categories.catsOf(accId, flow).length > 0;
@@ -181,7 +182,6 @@ function renderDetail(app) {
       cat: e.kind === 'adjust' || !hasCats ? null : categories.classifyEntry(accId, e.tx, flow),
     };
   });
-  if (state.range === 'month') entries = entries.filter((e) => models.monthKey(e.tx.date) === m);
   const filterCat = activeCat(accId, m);
   if (filterCat) {
     entries = entries.filter((e) => {
@@ -372,9 +372,12 @@ function openFundingModal(accId) {
   const close = () => wrap.remove();
   wrap.querySelector('#fund-cancel').addEventListener('click', close);
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
-  wrap.querySelector('#fund-save').addEventListener('click', async () => {
+  const save = wrap.querySelector('#fund-save');
+  save.addEventListener('click', async () => {
+    if (save.disabled) return;
     const amount = models.round2(parseFloat(wrap.querySelector('#fund-amount').value));
     if (!(amount > 0)) return toast('请输入金额', 'err');
+    save.disabled = true;
     try {
       await addTransaction({
         type: 'funding',
@@ -387,6 +390,7 @@ function openFundingModal(accId) {
       toast('已补记');
       rerender();
     } catch (e) {
+      save.disabled = false;
       toast(e.message, 'err');
     }
   });

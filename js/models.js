@@ -575,9 +575,9 @@ export function monthOptions(data, { back = 24 } = {}) {
  * 四条核对 + 账实对照。
  * checks[].ok=false 表示需要关注（不是系统错误，而是账没对平）
  */
-export function reconcile(data, month) {
+export function reconcile(data, month, stats = monthStats) {
   const m = month || monthKey(todayStr());
-  const st = monthStats(data, m);
+  const st = stats(data, m);
   const actualList = (data && data.balances && data.balances[m]) || {};
 
   const rows = st.accounts.map((a) => {
@@ -648,10 +648,10 @@ export function setActualBalances(data, month, map) {
 
 /* ---------------- 小结（本地规则，隐私安全） ---------------- */
 
-export function generateInsight(data, month) {
+export function generateInsight(data, month, stats = monthStats) {
   const m = month || monthKey(todayStr());
-  const st = monthStats(data, m);
-  const prev = monthStats(data, prevMonthKey(m));
+  const st = stats(data, m);
+  const prev = stats(data, prevMonthKey(m));
   const advice = [];
   let summary = '';
 

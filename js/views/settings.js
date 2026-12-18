@@ -5,7 +5,7 @@
 import { storage } from '../storage.js';
 import * as models from '../models.js';
 import { esc } from '../charts.js';
-import { toast, rerender, app, updateSyncBadge, saveAccounts, saveSources, savePayMethods, clearTransactions } from '../app.js';
+import { toast, rerender, app, persist, syncNow, cancelRetry, saveAccounts, saveSources, savePayMethods, clearTransactions } from '../app.js';
 import { BUILD } from '../version.js';
 
 export function render() {
@@ -16,8 +16,15 @@ export function render() {
     ? `<div class="conn-state ok">已连接：<b>${esc(cfg.owner)}/${esc(cfg.repo)}</b>${cfg.dataRepo ? ` · 数据 <b>${esc(cfg.dataOwner || cfg.owner)}/${esc(cfg.dataRepo)}</b>` : ''}</div>`
     : `<div class="conn-state warn">未连接 GitHub，数据仅保存在本设备</div>`;
   const syncState = app.connected
-    ? `<div class="sync-line">同步状态：<b class="${app.pending ? 'negative' : 'positive'}">${app.pending ? '有本地修改待推送' : '已同步'}</b>
-       <button class="btn outline small" id="btn-sync">立即同步</button></div>`
+    ? `<div class="sync-line">同步状态：<b id="sync-status" class="${app.pending ? 'negative' : 'positive'}">${app.pending ? '有本地修改待推送' : '已同步'}</b>
+       <button class="btn outline small" id="btn-sync">立即同步</button></div>
+       <div id="sync-conflict" hidden>
+         <p class="hint">同步已暂停。选择保留的版本，另一份将导出为 JSON 备份。也可暂不选择。</p>
+         <div class="btn-row">
+           <button class="btn outline" id="use-cloud">保留云端</button>
+           <button class="btn outline" id="use-local">保留本机</button>
+         </div>
+       </div>`
     : `<div class="sync-line">配置 GitHub 后，手机与电脑自动同步同一份数据。</div>`;
 
   const acctForms = models.accountsOf(data).map((a) => `
@@ -286,63 +293,109 @@ export function bind() {
       const old = storage.getConfig();
       if (!token && old.token) token = old.token;
       if (!token) return toast('请填写 Access Token', 'err');
-      storage.setConfig({ owner, repo, token, dataOwner, dataRepo });
+      if (app.connecting || app.syncing) return toast('正在同步，请稍后再试');
+      const cfg = { owner, repo, token, dataOwner, dataRepo };
+      const client = storage.client(cfg);
+      const repoKey = client.repoKey();
+      const same = repoKey === (storage.state.repo || storage.repoKey());
+      if (!same && storage.state.dirty) return toast('请先同步当前账本，避免丢失修改', 'err');
+      app.connecting = true;
+      cancelRetry();
       try {
-        const info = await storage.testConnection();
-        const remote = await storage.fetchRemote();
-        if (!remote.exists && app.data) {
-          const pushed = await storage.pushRemote(app.data, null);
-          app.sha = pushed.sha;
-        } else if (remote.exists) {
-          app.data = models.migrateLedger(remote.data);
-          app.sha = remote.sha;
-          storage.saveLocal(app.data);
+        const info = await client.testConnection();
+        if (!info.dataPrivate) throw new Error('请选择私有数据仓库，以免账本公开');
+        if (same && storage.state.dirty) {
+          // 续期凭证时保留本机离线修改和原有 SHA。
+          storage.setConfig(cfg);
+        } else {
+          const remote = await client.fetchRemote();
+          storage.checkCache();
+          let next = app.data;
+          let sha = remote.sha;
+          if (remote.exists) {
+            if (app.data.transactions.length && (!same || !storage.state.sha || app.conflict)) {
+              if (!confirm('将用 ' + repoKey + ' 的账本替换本机数据。请确认已备份本机账本，是否继续？')) return;
+            }
+            next = models.migrateLedger(remote.data);
+          } else {
+            if (app.data.transactions.length &&
+                !confirm('目标仓库没有账本。确认将本机 ' + app.data.transactions.length + ' 条记录上传至 ' + repoKey + '？')) return;
+            sha = (await client.pushRemote(next, null)).sha;
+          }
+          storage.setConfig(cfg);
+          try {
+            storage.saveLocal(next, { repo: repoKey, sha });
+          } catch (err) {
+            storage.setConfig(old);
+            throw err;
+          }
+          app.data = next;
         }
         app.connected = true;
-        app.pending = false;
-        toast(`连接成功：${info.fullName}${info.dataRepo ? ' / 数据 ' + info.dataRepo : ''}`);
-        updateSyncBadge();
+        app.pending = !!storage.state.dirty;
+        app.conflict = false;
+        app.syncError = '';
+        toast('连接成功：' + info.dataRepo);
         rerender();
       } catch (e) {
-        storage.setConfig(old);
-        toast(`连接失败：${e.message}`, 'err');
+        toast('连接失败：' + e.message, 'err');
+      } finally {
+        app.connecting = false;
+        if (app.connected && app.pending && !app.conflict) syncNow();
       }
     });
   }
 
-  const btnClear = document.getElementById('btn-clear');
-  if (btnClear) {
-    btnClear.addEventListener('click', () => {
-      if (!confirm('断开 GitHub 同步？本机数据保留。')) return;
-      storage.setConfig({ owner: '', repo: '', token: '' });
-      app.connected = false;
-      toast('已断开同步');
-      updateSyncBadge();
-      rerender();
-    });
-  }
+  document.getElementById('btn-clear')?.addEventListener('click', () => {
+    if (app.syncing || app.connecting) return toast('请等待当前同步完成');
+    if (!confirm('断开 GitHub 同步？本机数据保留。')) return;
+    cancelRetry();
+    storage.setConfig({});
+    app.connected = false;
+    toast('已断开同步');
+    rerender();
+  });
 
-  const btnSync = document.getElementById('btn-sync');
-  if (btnSync) {
-    btnSync.addEventListener('click', async () => {
+  document.getElementById('btn-sync')?.addEventListener('click', async () => {
+    if (app.connecting || app.syncing) return;
+    cancelRetry();
+    if (await syncNow()) {
+      toast('同步完成');
+      if (app.current === 'settings') rerender();
+    } else {
+      toast('同步失败：' + app.syncError, 'err');
+    }
+  });
+
+  for (const choice of ['cloud', 'local']) {
+    document.getElementById('use-' + choice)?.addEventListener('click', async () => {
+      if (!app.conflict || app.connecting || app.syncing) return;
+      app.connecting = true;
+      cancelRetry();
       try {
-        const remote = await storage.fetchRemote();
-        const localEmpty = !app.data?.transactions?.length;
-        const remoteHasData = remote.exists && remote.data?.transactions?.length > 0;
-        if (remoteHasData && localEmpty) {
-          app.data = models.migrateLedger(remote.data);
-          app.sha = remote.sha;
-          storage.saveLocal(app.data);
-          toast('已从云端加载数据');
-        } else {
-          await storage.save(app.data);
-          toast('同步完成');
-        }
-        app.pending = false;
-        updateSyncBadge();
+        const api = storage.client();
+        const remote = await api.fetchRemote();
+        if (!remote.exists) throw new Error('未找到云端账本，请检查仓库配置');
+        storage.checkCache();
+        const useLocal = choice === 'local';
+        const label = useLocal ? '本机覆盖云端' : '云端覆盖本机';
+        const counts = '本机 ' + app.data.transactions.length + ' 笔，云端 ' + remote.data.transactions.length + ' 笔。';
+        if (!confirm(counts + '确认用' + label + '？将下载被替换账本的备份。')) return;
+        download('ledger_' + (useLocal ? 'cloud_' : 'local_') + Date.now() + '.json',
+          JSON.stringify(useLocal ? remote.data : app.data, null, 2), 'application/json');
+        if (!confirm('请确认备份文件已保存。继续用' + label + '？')) return;
+        const next = useLocal ? app.data : models.migrateLedger(remote.data);
+        const sha = useLocal ? (await api.pushRemote(next, remote.sha)).sha : remote.sha;
+        storage.saveLocal(next, { repo: api.repoKey(), sha });
+        app.data = next;
+        app.pending = app.conflict = false;
+        app.syncError = '';
+        toast('同步完成');
         rerender();
-      } catch (e) {
-        toast(`同步失败：${e.message}`, 'err');
+      } catch (err) {
+        toast('处理失败：' + err.message, 'err');
+      } finally {
+        app.connecting = false;
       }
     });
   }
@@ -367,8 +420,7 @@ export function bind() {
         if (!Array.isArray(raw.transactions)) throw new Error('文件结构无效');
         const data = models.migrateLedger(raw);
         if (!confirm(`导入 ${data.transactions.length} 条记录？（将覆盖当前数据）`)) return;
-        await storage.save(data);
-        app.data = data;
+        await persist((draft) => Object.assign(draft, data));
         toast('导入成功');
         rerender();
       } catch (e) {
@@ -381,9 +433,10 @@ export function bind() {
   const btnReset = document.getElementById('btn-reset-local');
   if (btnReset) {
     btnReset.addEventListener('click', () => {
+      if (app.syncing || app.connecting || storage.state.dirty || app.conflict) return toast('请先完成同步或处理冲突', 'err');
       if (!confirm('清除本机缓存？远端数据不受影响。')) return;
       storage.clearLocal();
-      toast('本机缓存已清除');
+      location.reload();
     });
   }
 

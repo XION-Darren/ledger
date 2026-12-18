@@ -328,7 +328,9 @@ export function bind(app) {
   document.getElementById('tx-date').addEventListener('change', (e) => { state.date = e.target.value; });
   document.getElementById('tx-note').addEventListener('input', (e) => { state.note = e.target.value; });
 
-  document.getElementById('save-tx').addEventListener('click', async () => {
+  const save = document.getElementById('save-tx');
+  save.addEventListener('click', async () => {
+    if (save.disabled) return;
     const amount = models.round2(parseFloat(state.amount));
     if (!(amount > 0)) return toast('请输入金额', 'err');
     const isIncome = state.type === 'income';
@@ -344,6 +346,7 @@ export function bind(app) {
     if (isIncome && models.allocTotal(allocations) > amount + 0.005) {
       return toast('分配总额超过了收入金额', 'err');
     }
+    save.disabled = true;
     try {
       await addTransaction({
         type: state.type,
@@ -364,6 +367,7 @@ export function bind(app) {
       state.amount = '';
       go('home');
     } catch (e) {
+      save.disabled = false;
       toast(e.message, 'err');
     }
   });

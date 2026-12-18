@@ -611,7 +611,7 @@ function mockGitHub({ failFirstPut = false } = {}) {
     if (url.includes('/contents/data/ledger.json')) {
       if (method === 'GET') {
         if (!file) return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
-        return { ok: true, status: 200, json: async () => ({ content: btoa(JSON.stringify(file.data)), sha: file.sha }) };
+        return { ok: true, status: 200, json: async () => ({ content: Buffer.from(JSON.stringify(file.data)).toString('base64'), sha: file.sha }) };
       }
       if (method === 'PUT') {
         putCount++;
@@ -644,7 +644,13 @@ function setupStorage(opts) {
   const fetcher = mockGitHub(opts);
   globalThis.fetch = fetcher;
   storage.setConfig({ owner: 'me', repo: 'ledger', token: 'ghp_test' });
+  storage.loadLocal();
   return fetcher;
+}
+
+async function saveAndSync(data) {
+  storage.stage(data);
+  return storage.sync();
 }
 
 test('storage 未配置时 isConfigured=false', () => {
@@ -656,8 +662,7 @@ test('storage 未配置时 isConfigured=false', () => {
 test('storage save 更新本地缓存并推送远端', async () => {
   setupStorage();
   const data = { version: 2, accounts: [], incomeSources: [], transactions: [{ id: 't1' }], meta: { updatedAt: 1 } };
-  const r = await storage.save(data);
-  assert.equal(r.ok, true);
+  const r = await saveAndSync(data);
   assert.ok(r.sha);
   assert.equal(storage.loadLocal().transactions.length, 1);
   const remote = await storage.fetchRemote();
@@ -665,17 +670,16 @@ test('storage save 更新本地缓存并推送远端', async () => {
   assert.equal(remote.data.transactions[0].id, 't1');
 });
 
-test('storage sync 远端为空时返回本地数据', async () => {
+test('storage sync 远端不存在时保留本地数据，不误报同步成功', async () => {
   setupStorage();
   storage.saveLocal({ version: 2, transactions: [{ id: 'local1' }], meta: { updatedAt: 100 } });
-  const r = await storage.sync();
-  assert.equal(r.source, 'local');
-  assert.equal(r.data.transactions[0].id, 'local1');
+  await assert.rejects(storage.sync(), /未找到云端账本/);
+  assert.equal(storage.loadLocal().transactions[0].id, 'local1');
 });
 
 test('storage sync 远端更新时覆盖本地', async () => {
   setupStorage();
-  await storage.save({ version: 2, transactions: [{ id: 'remote1' }], meta: { updatedAt: 999 } });
+  await saveAndSync({ version: 2, transactions: [{ id: 'remote1' }], meta: { updatedAt: 999 } });
   storage.saveLocal({ version: 2, transactions: [{ id: 'stale' }], meta: { updatedAt: 1 } });
   const r = await storage.sync();
   assert.equal(r.source, 'remote');
@@ -684,18 +688,18 @@ test('storage sync 远端更新时覆盖本地', async () => {
 
 test('storage pushRemote 409 冲突自动重试', async () => {
   setupStorage({ failFirstPut: true });
-  const r = await storage.save({ version: 2, transactions: [{ id: 'x' }], meta: { updatedAt: 1 } });
-  assert.equal(r.ok, true);
+  const r = await saveAndSync({ version: 2, transactions: [{ id: 'x' }], meta: { updatedAt: 1 } });
+  assert.ok(r.sha);
   const remote = await storage.fetchRemote();
   assert.equal(remote.data.transactions[0].id, 'x');
 });
 
-test('storage 连续 save 覆盖已存在文件（422 自动补 sha 重试）', async () => {
+test('storage 连续保存使用上次返回的 SHA', async () => {
   setupStorage();
-  const r1 = await storage.save({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
-  assert.equal(r1.ok, true);
-  const r2 = await storage.save({ version: 2, transactions: [{ id: 'a' }, { id: 'b' }], meta: { updatedAt: 2 } });
-  assert.equal(r2.ok, true);
+  const r1 = await saveAndSync({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
+  assert.ok(r1.sha);
+  const r2 = await saveAndSync({ version: 2, transactions: [{ id: 'a' }, { id: 'b' }], meta: { updatedAt: 2 } });
+  assert.notEqual(r2.sha, r1.sha);
   const remote = await storage.fetchRemote();
   assert.equal(remote.data.transactions.length, 2);
 });
@@ -710,9 +714,10 @@ test('storage testConnection 返回仓库信息', async () => {
 test('storage 独立数据仓库配置生效（代码/数据分离）', async () => {
   globalThis.localStorage = mockLocalStorage();
   globalThis.fetch = mockGitHub();
+  storage.loadLocal();
   storage.setConfig({ owner: 'me', repo: 'app', token: 'ghp_test', dataOwner: 'me', dataRepo: 'app-data' });
-  const r = await storage.save({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
-  assert.equal(r.ok, true);
+  const r = await saveAndSync({ version: 2, transactions: [{ id: 'a' }], meta: { updatedAt: 1 } });
+  assert.ok(r.sha);
   const info = await storage.testConnection();
   assert.equal(info.fullName, 'me/app');
   assert.equal(info.dataRepo, 'me/app-data');
@@ -721,7 +726,7 @@ test('storage 独立数据仓库配置生效（代码/数据分离）', async ()
 
 test('storage 数据仓库留空时回退代码仓库', async () => {
   setupStorage();
-  await storage.save({ version: 2, transactions: [], meta: { updatedAt: 1 } });
+  await saveAndSync({ version: 2, transactions: [], meta: { updatedAt: 1 } });
   const info = await storage.testConnection();
   assert.equal(info.dataRepo, 'me/ledger');
 });
@@ -907,6 +912,224 @@ test('分配归一化保留手动分类，空值丢弃', () => {
     ]),
     [{ accountId: 'invest', amount: 100, categoryId: 'invest_stock_gain' }, { accountId: 'life', amount: 50 }]
   );
+});
+
+import { app, persist, addTransaction, syncNow, cancelRetry } from '../js/app.js';
+import * as entry from '../js/views/entry.js';
+import * as reports from '../js/views/reports.js';
+import * as accounts from '../js/views/accounts.js';
+
+const expense = { type: 'expense', amount: 25, accountId: 'life', note: '午餐', date: '2026-12-01' };
+function startApp() {
+  const fetcher = setupStorage();
+  Object.assign(app, { data: m.emptyLedger(), month: '2026-12', connected: true, pending: false, conflict: false, current: 'entry' });
+  globalThis.document = { getElementById: () => null };
+  return fetcher;
+}
+
+test('记账不等网络，连续保存合并为一个请求，缓存状态不上传', async () => {
+  const fetcher = startApp();
+  const methods = [];
+  globalThis.fetch = (url, opts) => { methods.push(opts.method); return fetcher(url, opts); };
+  await addTransaction(expense);
+  await addTransaction(expense);
+  assert.equal(storage.loadLocal().transactions.length, 2);
+  assert.equal(app.pending, true);
+  assert.deepEqual(methods, []);
+  assert.equal(await syncNow(), true);
+  assert.deepEqual(methods, ['GET', 'PUT']);
+  const remote = await storage.fetchRemote();
+  assert.equal(remote.data.transactions.length, 2);
+  assert.equal(remote.data.transactions[0].note, '午餐');
+  assert.ok(!('_sync' in remote.data));
+  assert.equal(app.pending, false);
+});
+
+test('上传期间再记账，旧请求不能清空新修改，同步严格串行', async () => {
+  const fetcher = startApp();
+  await addTransaction(expense);
+  await syncNow();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let puts = 0;
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'PUT' && ++puts === 1) await gate;
+    return fetcher(url, opts);
+  };
+  await addTransaction(expense);
+  const first = syncNow();
+  await addTransaction(expense);
+  assert.equal(first, syncNow());
+  assert.equal(puts, 1);
+  release();
+  assert.equal(await first, true);
+  assert.equal(puts, 2);
+  assert.equal((await storage.fetchRemote()).data.transactions.length, 3);
+});
+
+test('上传失败返回失败，重启后仍能恢复待同步账本', async () => {
+  const fetcher = startApp();
+  await addTransaction(expense);
+  globalThis.fetch = async () => { throw Error('断网'); };
+  assert.equal(await syncNow(), false);
+  cancelRetry();
+  assert.equal(app.pending, true);
+  assert.equal(storage.loadLocal().transactions.length, 1);
+  assert.equal(storage.state.dirty, true);
+  globalThis.fetch = fetcher;
+  assert.equal(await syncNow(), true);
+  assert.equal(storage.state.dirty, false);
+});
+
+test('多设备冲突保留本机和云端两份数据，重启不会覆盖', async () => {
+  startApp();
+  await addTransaction(expense);
+  await syncNow();
+  const other = { ...app.data, transactions: [{ id: 'other' }] };
+  await storage.pushRemote(other, storage.state.sha);
+  await addTransaction(expense);
+  assert.equal(await syncNow(), false);
+  assert.equal(app.conflict, true);
+  assert.equal(storage.loadLocal().transactions.length, 2);
+  assert.equal(await syncNow(), false);
+  assert.equal((await storage.fetchRemote()).data.transactions[0].id, 'other');
+});
+
+test('启动拉取期间本机记账，不能被云端覆盖', async () => {
+  startApp();
+  await addTransaction(expense);
+  await syncNow();
+  await storage.pushRemote({ transactions: [{ id: 'other' }] }, storage.state.sha);
+  const pull = syncNow();
+  await addTransaction(expense);
+  assert.equal(await pull, false);
+  cancelRetry();
+  assert.equal(storage.loadLocal().transactions.length, 2);
+  assert.equal((await storage.fetchRemote()).data.transactions[0].id, 'other');
+});
+
+test('写入响应丢失时识别已上传版本，不重复提交', async () => {
+  const fetcher = startApp();
+  await addTransaction(expense);
+  await syncNow();
+  await addTransaction(expense);
+  globalThis.fetch = async (...args) => { await fetcher(...args); throw Error('响应丢失'); };
+  assert.equal(await syncNow(), false);
+  globalThis.fetch = fetcher;
+  assert.equal(await syncNow(), true);
+  assert.equal((await storage.fetchRemote()).data.transactions.length, 2);
+});
+
+test('本地空间不足，内存账本和同步状态保持原样', async () => {
+  startApp();
+  localStorage.setItem = () => { throw Error('QuotaExceededError'); };
+  await assert.rejects(addTransaction(expense), /本机保存失败/);
+  assert.equal(app.data.transactions.length, 0);
+  assert.equal(app.pending, false);
+});
+
+test('旧页面不会覆盖其他标签页刚保存的数据', async () => {
+  startApp();
+  localStorage.setItem('ledger:cache', JSON.stringify({ transactions: [{ id: 'new' }] }));
+  await assert.rejects(addTransaction(expense), /刷新/);
+  assert.equal(storage.loadLocal().transactions[0].id, 'new');
+});
+
+test('超过 1 MB 时按原 SHA 取原始内容', async () => {
+  startApp();
+  const large = { transactions: Array.from({length: 6000}, (_, id) => ({ id, note: '测试'.repeat(40) })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) > 1048576);
+  globalThis.fetch = async (url, opts) => {
+    if (url.endsWith('ledger.json')) {
+      assert.equal(opts.headers.Accept, 'application/vnd.github.object+json');
+      return { ok: true, json: async () => ({ encoding: 'none', sha: 'large' }) };
+    }
+    assert.ok(url.endsWith('/git/blobs/large'));
+    assert.equal(opts.headers.Accept, 'application/vnd.github.raw+json');
+    return { ok: true, json: async () => large };
+  };
+  assert.equal((await storage.fetchRemote()).data.transactions.length, 6000);
+});
+
+test('保存按钮连点两次只新增一笔', async () => {
+  startApp();
+  globalThis.sessionStorage = mockLocalStorage();
+  globalThis.location = { hash: '#/entry' };
+  const nodes = {};
+  const node = id => nodes[id] ??= {
+    dataset: { num: '2' }, addEventListener(k, fn) { this[k] = fn; }, appendChild() {},
+    classList: { add() {} }, remove() {},
+  };
+  globalThis.document = { getElementById: node, querySelectorAll: q => q === '.num' ? [node('digit')] : [], createElement: node };
+  entry.render(app);
+  entry.bind(app);
+  node('digit').click();
+  await Promise.all([node('save-tx').click(), node('save-tx').click()]);
+  cancelRetry();
+  assert.equal(location.hash, '#/home');
+  assert.equal(app.data.transactions.length, 1);
+});
+
+test('连续查看报表复用计算，修改后更新，明细只展示当月', async () => {
+  startApp();
+  app.param = 'life';
+  await addTransaction(expense);
+  await addTransaction({ ...expense, date: '2026-11-01', note: '上个月' });
+  cancelRetry();
+  const a = reports.render(app);
+  assert.equal(reports.render(app), a);
+  assert.ok(accounts.render(app).includes('午餐'));
+  assert.ok(!accounts.render(app).includes('上个月'));
+  await persist(d => { d.transactions = []; });
+  cancelRetry();
+  assert.notEqual(reports.render(app), a);
+});
+
+test('临时断网后定时补传，不需要再次点击保存', async () => {
+  const fetcher = startApp();
+  await addTransaction(expense);
+  globalThis.fetch = async () => { throw new Error('断网'); };
+  assert.equal(await syncNow(), false);
+  globalThis.fetch = fetcher;
+  await new Promise(resolve => setTimeout(resolve, 3200));
+  assert.equal(app.pending, false);
+  assert.equal((await storage.fetchRemote()).data.transactions.length, 1);
+});
+
+test('旧版本本地缓存升级，在首次拉取前记账不会丢失', async () => {
+  startApp();
+  const legacy = app.data;
+  localStorage.setItem('ledger:cache', JSON.stringify(legacy));
+  app.data = storage.loadLocal();
+  await storage.pushRemote(legacy, null);
+  await addTransaction(expense);
+  assert.equal(await syncNow(), true);
+  assert.equal((await storage.fetchRemote()).data.transactions.length, 1);
+  assert.ok(storage.state.sha);
+});
+
+test('版本不同但没有本地修改时只下载，无需重新提交', async () => {
+  const fetcher = startApp();
+  await addTransaction(expense);
+  await syncNow();
+  const remote = { ...app.data, transactions: [] };
+  await storage.pushRemote(remote, storage.state.sha);
+  const methods = [];
+  globalThis.fetch = (url, opts) => { methods.push(opts.method); return fetcher(url, opts); };
+  assert.equal(await syncNow(), true);
+  assert.deepEqual(methods, ['GET']);
+  assert.equal(app.data.transactions.length, 0);
+});
+
+test('离线未上传时更换目标仓库，不把旧账上传到新仓库', async () => {
+  startApp();
+  await addTransaction(expense);
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw Error('不应连接'); };
+  storage.setConfig({ ...storage.getConfig(), dataRepo: 'family' });
+  assert.equal(await syncNow(), false);
+  assert.equal(calls, 0);
+  assert.equal(storage.state.dirty, true);
 });
 
 await runAll();
